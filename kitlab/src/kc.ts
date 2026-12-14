@@ -67,6 +67,9 @@ export const kc: KcApi & { launchGame(): Promise<string> } = {
 
   openGame: (root) => call('open_game', { root }),
   listTeams: () => call('list_teams'),
+  thumbStamp: (teamId, slot) => call('thumb_stamp', { teamId, slot }),
+  thumbGet: async (name, stamp) => { const b = await call<ArrayBuffer>('thumb_get', { name, stamp }); return b && b.byteLength ? new Uint8Array(b) : null },
+  thumbPut: (name, stamp, png) => invoke('thumb_put', pack({ name, stamp }, [png])),
   readKitTexture: async (teamId, slot, part, mip) => rgba(await call<ArrayBuffer>('read_kit_texture', { teamId, slot, part, mip })),
   readEmblem: async (teamId) => {
     const b = await call<ArrayBuffer>('read_emblem', { teamId })
@@ -121,6 +124,26 @@ export const kc: KcApi & { launchGame(): Promise<string> } = {
   readRefereeFolder: async (folder, n, mip) => rgba(await call<ArrayBuffer>('read_referee_folder', { folder, n, mip })),
   listCompGroups: () => call('list_comp_groups'),
   compList: () => call('comp_list'),
+  abList: () => call('ab_list'),
+  abCarpets: (name) => call('ab_carpets', { name }),
+  abPlayer: async (source) => URL.createObjectURL(new Blob([await call<ArrayBuffer>('ab_player', { source })], { type: 'video/webm' })),
+  abLayout: (name) => call('ab_layout', { name }),
+  abPreview: (name, secs) => call('ab_preview', { name, secs }),
+  abLoad: (name) => call('ab_load', { name }),
+  abSave: (design, strips) => call('ab_save', { design, strips }),
+  abDelete: (name) => call('ab_delete', { name }),
+  abExportVideo: (name, dest) => call('ab_export_video', { name, dest }),
+  onFfmpegProgress: (cb) => {
+    let off: (() => void) | null = null
+    let dead = false
+    listen<number>('kc:ffmpeg-progress', (e) => cb(e.payload)).then((u) => { if (dead) u(); else off = u })
+    return () => { dead = true; off?.() }
+  },
+  ffmpegInfo: () => call('ffmpeg_info'),
+  ffmpegInstall: () => call('ffmpeg_install'),
+  ffmpegRemove: () => call('ffmpeg_remove'),
+  abAssigned: () => call('ab_assigned'),
+  abAssign: (kind, id, pattern) => call('ab_assign', { kind, id, pattern }),
   compPreview: (kind, key) => call('comp_preview', { kind, key }),
   compSet: (id, patch) => call('comp_set', { id, patch }),
   compTeamStadium: (teamId, pick) => call('comp_team_stadium', { teamId, pick }),
@@ -164,7 +187,7 @@ export const kc: KcApi & { launchGame(): Promise<string> } = {
   saveDraft: (teamId, projectJson, thumbs, exported) => call('save_draft', { teamId, projectJson, thumbs, exported }),
   loadDraft: (teamId) => call('load_draft', { teamId }),
   saveUserTemplate: (id, json) => call('save_user_template', { id, json }),
-  exportKitlab: (name, manifest, assets) => call('export_kitlab', { name, manifest, assets }),
+  exportKitlab: (name, manifest, assets, previews) => call('export_kitlab', { name, manifest, assets, previews }),
   readKitlab: (path) => call('read_kitlab', { path }),
   readKitlabBytes: (data) => invoke('read_kitlab_bytes', data),
   vectorizeMask: (dataUrl, opts) => call('vectorize_mask', { dataUrl, opts }),
@@ -175,6 +198,8 @@ export const kc: KcApi & { launchGame(): Promise<string> } = {
   listUserLayers: () => call('list_user_layers'),
   deleteUserLayers: (id) => call('delete_user_layers', { id }),
   listTemplateImages: () => call('list_template_images'),
+  renameTemplateImage: (path, name) => call('rename_template_image', { path, name }),
+  deleteTemplateImage: (path) => call('delete_template_image', { path }),
   screenPixel: () => call('screen_pixel'),
   licenceHint: (teamId) => call('licence_hint', { teamId }),
   templateDirPath: () => call('template_dir_path'),

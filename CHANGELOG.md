@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.24
+- **PES KitLab updated to upstream `0.6.165`** (from `0.6.138`), keeping all EZ Edition features (*General -> Automatic...* kit generator, PSD/XCF export-import, embedded TTF/OTF/WOFF fonts, default number font for unlicensed clubs, `FLOTPE` country categorization, exclusive `map.txt` handling, and PES 2021 `content/kit-server` support):
+  - **Kitserver & startup fixes (`0.6.140`–`0.6.154`)**: proper 3rd-kit fallback (no random/generic kits), BOM/whitespace handling in `order.ini` / `gk_order.ini`, `p1..p4` ordered before versions, parallel team loading for 5000+ team databases, chest number no longer auto-enabled on club game kits, and `.kitlab` version check fix.
+  - **3D previews, `.kitlab` & Templates (`0.6.146`–`0.6.157`)**: cached 3D WebP kit thumbnails (`KitCreatorData\thumbs`), kit versions (`V` button / `V2`, `V3` tabs), brand-grouped Templates, multi-kit and template `.kitlab` export/import + drag-and-drop, Save 3D previews as PNG, *Created kits* filter, and *Open folder in Sider*.
+  - **Adboards & Carpets (`0.6.158`–`0.6.165`)**: full Adboard tab (Static, Animated, Video with `ffmpeg`, local copy of the 4 base models in `KitCreatorData\ab_models`, competition/club assignment, pack adboard deletion, and pitch-side carpets editor).
+
 ## 0.0.23
 - **First release on `PES-KitLab-EZ-EDITION`**: updated README and cover infographic based on the original PES KitLab layout, highlighting the automatic kit creation (*General -> Automatic...* from crest colours or jersey photo), PSD/XCF export-import, embedded TTF/OTF/WOFF fonts, and Football Life / PES 2021 Kitserver utilities.
 

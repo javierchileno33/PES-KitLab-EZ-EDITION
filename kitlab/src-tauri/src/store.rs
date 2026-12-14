@@ -53,6 +53,24 @@ pub struct KitExport {
 #[serde(rename_all = "camelCase")]
 pub struct TeamExport { pub team_id: u32, pub team_name: String, pub league: String, pub kits: Vec<KitExport>, pub emblem: Option<ImgRef> }
 
+/// Sort key of a kit slot: every main kit first (p1, p2, p3), then the versions (p1x1, p1x2, p2x1)
+pub fn slot_num(slot: &str) -> (bool, u32, u32) {
+    let mut it = slot.get(1..).unwrap_or("").split('x');
+    let n = it.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let v = it.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    (v > 0, n, v)
+}
+
+#[cfg(test)]
+mod slot_order_tests {
+    #[test]
+    fn versions_come_after_every_main_kit() {
+        let mut s = ["p2x1", "p3", "p1x2", "p1", "p1x1", "p2"];
+        s.sort_by_key(|x| super::slot_num(x));
+        assert_eq!(s, ["p1", "p2", "p3", "p1x1", "p1x2", "p2x1"]);
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportResult {
@@ -324,12 +342,16 @@ impl Store {
             }
             fs::write(kd.join("config.txt"), cfg.to_text())?;
         }
+        // kits.lua gives the game the n-th listed kit: a missing p1..p3 leaves the game's own, often another team's
+        let extra = self.fill_player_slots(t, kits_dir)?;
         // kits.lua: lines before any `[GROUP]` are the team's default kits, each `[GROUP]` lists the kits only used in that competition
         let order = |prefix: char| -> String {
             let mut ks: Vec<&KitExport> = t.kits.iter().filter(|k| k.slot.starts_with(prefix)).collect();
-            ks.sort_by_key(|k| k.slot[1..].parse::<u32>().unwrap_or(0));
+            ks.sort_by_key(|k| slot_num(&k.slot));
             fn comp(k: &KitExport) -> Option<&str> { k.competition.as_deref().map(str::trim).filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-')) }
             let mut lines: Vec<String> = ks.iter().filter(|k| comp(k).is_none()).map(|k| k.slot.clone()).collect();
+            lines.extend(extra.iter().filter(|s| s.starts_with(prefix)).cloned());
+            lines.sort_by_key(|s| slot_num(s));
             let mut groups: Vec<&str> = ks.iter().filter_map(|k| comp(k)).collect();
             groups.sort();
             groups.dedup();
@@ -342,6 +364,30 @@ impl Store {
         fs::write(kits_dir.join("order.ini"), order('p'))?;
         if t.kits.iter().any(|k| k.slot.starts_with('g')) { fs::write(kits_dir.join("gk_order.ini"), order('g'))?; }
         Ok(())
+    }
+
+    /// p1..p3 not made in the app: the team's kit-server kit from before ours, else (the game has no kit of its own there)
+    /// a copy of our first player kit. A third kit the game has no texture for is always that copy: the old kit-server one
+    /// there is a generated filler the user does not want. No p3 is written when a version kit (p1x1) can be the third.
+    /// Returns the slots written.
+    fn fill_player_slots(&self, t: &TeamExport, kits_dir: &Path) -> Result<Vec<String>> {
+        let Some(first) = t.kits.iter().filter(|k| k.slot.starts_with('p')).min_by_key(|k| slot_num(&k.slot)) else { return Ok(vec![]) };
+        let original = self.original_kit_folder(t.team_id);
+        let mut out = vec![];
+        // a version kit of the default group is listed right after the main ones, so it takes the free third place
+        let version = t.kits.iter().any(|k| k.slot.starts_with('p') && slot_num(&k.slot).0 && k.competition.as_deref().map_or(true, |c| c.trim().is_empty()));
+        for slot in ["p1", "p2", "p3"] {
+            if t.kits.iter().any(|k| k.slot == slot) || (slot == "p3" && version) { continue; }
+            let in_game = self.gi.read().unwrap().exists(&format!("{KIT_TEX_DIR}{}.ftex", kit_tex_name(t.team_id, slot)));
+            let src = match original.as_ref().map(|f| f.join(slot)).filter(|d| (in_game || slot != "p3") && d.join("config.txt").exists()) {
+                Some(d) => d,
+                None if !in_game => kits_dir.join(&first.slot),
+                None => continue,
+            };
+            copy_dir(&src, &kits_dir.join(slot))?;
+            out.push(slot.to_string());
+        }
+        Ok(out)
     }
 
     /// `keep` = only store the version (named `name`), without writing it to the game (imported .kitlab kits).
@@ -807,7 +853,7 @@ impl Store {
             let (snapshot, active) = self.shown_snapshot(id)?;
             let meta: SnapMeta = serde_json::from_slice(&fs::read(self.snap_dir(id, &snapshot).join("meta.json")).ok()?).ok()?;
             let mut slots: Vec<String> = fs::read_dir(self.snap_dir(id, &snapshot).join("kits")).ok()?.flatten().filter(|d| d.path().is_dir()).map(|d| d.file_name().to_string_lossy().into_owned()).collect();
-            slots.sort_by_key(|s| (s.starts_with('g'), s[1..].parse::<u32>().unwrap_or(0)));
+            slots.sort_by_key(|s| (s.starts_with('g'), slot_num(s)));
             Some(StoredTeam { id, name: meta.team_name, league: meta.league, snapshot, active, slots, draft_only: false, thumbs: BTreeMap::new() })
         }).collect();
         // drafts of teams that were never exported
@@ -819,7 +865,7 @@ impl Store {
                 let Some(p) = read_text(&e.path()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { continue };
                 let s = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let mut slots: Vec<String> = p.get("kits").and_then(|k| k.as_array()).map(|a| a.iter().filter_map(|k| k.get("slot").and_then(|v| v.as_str()).map(String::from)).collect()).unwrap_or_default();
-                slots.sort_by_key(|s| (s.starts_with('g'), s[1..].parse::<u32>().unwrap_or(0)));
+                slots.sort_by_key(|s| (s.starts_with('g'), slot_num(s)));
                 let thumbs = read_text(&self.data_dir.join("drafts").join(format!("{id}.meta.json"))).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                     .and_then(|m| serde_json::from_value(m.get("thumbs")?.clone()).ok()).unwrap_or_default();
                 out.push(StoredTeam { id, name: s("teamName"), league: s("league"), snapshot: String::new(), active: false, slots, draft_only: true, thumbs });
@@ -954,7 +1000,7 @@ impl Store {
                 if depth == 0 && e.file_name().to_string_lossy() == OUR_ROOT_NAME { continue }
                 if p.join("order.ini").exists() || p.join("p1").is_dir() {
                     let mut slots: Vec<String> = fs::read_dir(&p).map(|r| r.flatten().filter(|d| d.path().is_dir()).map(|d| d.file_name().to_string_lossy().into_owned()).filter(|n| n.len() > 1 && (n.starts_with('p') || n.starts_with('g')) && n[1..].parse::<u32>().is_ok()).collect()).unwrap_or_default();
-                    slots.sort_by_key(|s| (s.starts_with('g'), s[1..].parse::<u32>().unwrap_or(0)));
+                    slots.sort_by_key(|s| (s.starts_with('g'), slot_num(s)));
                     let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().into_owned();
                     out.push(KitFolder { folder: rel, leaf: e.file_name().to_string_lossy().into_owned(), slots });
                 } else if depth < 3 { walk(root, &p, depth + 1, out); }

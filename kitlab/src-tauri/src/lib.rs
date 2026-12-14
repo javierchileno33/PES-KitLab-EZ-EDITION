@@ -4,8 +4,10 @@ pub mod fonts;
 pub mod game;
 pub mod kitlab;
 pub mod store;
+mod ffmpeg;
 pub mod comps;
 pub mod sb;
+pub mod adboard;
 
 use game::fmdl::{parse_fmdl, MeshData};
 use game::index::GameIndex;
@@ -64,8 +66,8 @@ fn load_settings(dir: &Path) -> Value {
     let o = s.as_object_mut().unwrap();
     o.entry("logoFolders").or_insert(json!([]));
     o.entry("defaultFormat").or_insert(json!("DXT5"));
-    o.entry("lang").or_insert(json!("en")); // Kit Generator edition (upstream: "pt")
-    o.entry("autoUpdateCheck").or_insert(json!(false)); // the update check looks at the upstream repo, not at this edition
+    o.entry("lang").or_insert(json!("pt"));
+    o.entry("autoUpdateCheck").or_insert(json!(true));
     if o["logoFolders"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
         let mut f = vec![];
         for p in ["C:/AI Projects/FLLeagueMOD/LOGOS", "C:/AI Projects/FLLeagueMOD/MARCAS"] { if Path::new(p).exists() { f.push(json!(p)); } }
@@ -309,12 +311,14 @@ async fn vectorize_mask(data_url: String, opts: Option<game::vectorize::VOpts>) 
 
 // ---------------------------------------------------------------- .kitlab (shareable kit file)
 #[tauri::command]
-async fn export_kitlab(app: AppHandle, name: String, manifest: String, assets: Vec<kitlab::AssetIn>) -> R<Option<String>> {
+async fn export_kitlab(app: AppHandle, name: String, manifest: String, assets: Vec<kitlab::AssetIn>, previews: Vec<kitlab::AssetIn>) -> R<Option<String>> {
     blocking(move || {
         let zip = kitlab::build(&manifest, &assets)?;
         let Some(mut p) = (match std::env::var_os("KC_SAVE_DIR") { Some(d) => Some(PathBuf::from(d).join(&name)), None => app.dialog().file().set_file_name(&name).add_filter("PES KitLab", &["kitlab"]).blocking_save_file().and_then(|p| p.into_path().ok()) }) else { return Ok(None) };
         if p.extension().is_none() { p.set_extension("kitlab"); }
+        if !previews.is_empty() { p = kitlab::in_team_folder(&p, &manifest)?; }
         fs::write(&p, zip).map_err(e2s)?;
+        kitlab::write_previews(&p, &previews)?;
         Ok(Some(p.to_string_lossy().into_owned()))
     }).await
 }
@@ -400,6 +404,45 @@ fn read_kit_file(st: &AppState, team_id: u32, slot: &str, part: &str) -> R<Optio
     if part == "kit" { return Ok(g.read(&format!("{KIT_TEX_DIR}{kit}.ftex"))); }
     // the record's own file first (shared league sets), then the plain `<kit>_<part>`
     Ok(g.read(&format!("{KIT_TEX_DIR}{}.ftex", crate::game::teams::number_file(&kit, &part))).or_else(|| g.read(&format!("{KIT_TEX_DIR}{kit}_{part}.ftex"))))
+}
+
+// ---------------------------------------------------------------- thumbnail cache (KitCreatorData\thumbs\<name>.png + <name>.stamp)
+fn thumb_path(st: &AppState, name: &str, ext: &str) -> PathBuf {
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    st.data_dir.join("thumbs").join(format!("{safe}.{ext}"))
+}
+
+/// What the kit texture of a team slot comes from (kit-server file or game CPK) and when it last changed: the cached thumbnail is valid while it stays the same.
+#[tauri::command]
+fn thumb_stamp(st: State<AppState>, team_id: u32, slot: String) -> String {
+    let s = st.teams.lock().unwrap().iter().find(|t| t.id == team_id).and_then(|t| t.slots.iter().find(|x| x.slot == slot)).cloned();
+    if let Some(s) = s.filter(|s| s.source == "kitserver") {
+        if let Some(m) = s.file.as_ref().and_then(|f| fs::metadata(f).ok()) {
+            return format!("k{}:{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0));
+        }
+    }
+    match st.gi() { Ok(gi) => gi.read().unwrap().origin_stamp(&format!("{KIT_TEX_DIR}{}.ftex", kit_tex_name(team_id, &slot))), Err(_) => String::new() }
+}
+
+#[tauri::command]
+fn thumb_get(st: State<AppState>, name: String, stamp: String) -> Response {
+    let ok = fs::read_to_string(thumb_path(&st, &name, "stamp")).map(|s| s == stamp).unwrap_or(false);
+    Response::new(if ok { fs::read(thumb_path(&st, &name, "webp")).unwrap_or_default() } else { vec![] })
+}
+
+#[tauri::command]
+fn thumb_put(st: State<AppState>, request: Request<'_>) -> R<()> {
+    let (h, blobs) = unpack(raw_body(&request)?)?;
+    let (name, stamp) = (h["name"].as_str().unwrap_or(""), h["stamp"].as_str().unwrap_or(""));
+    let Some(png) = blobs.first() else { return Ok(()) };
+    if name.is_empty() { return Ok(()); }
+    let dir = st.data_dir.join("thumbs");
+    fs::create_dir_all(&dir).map_err(e2s)?;
+    // once per run: the first cache files were named .png (the bytes were already WebP, or 512 px PNG from an earlier build): they are drawn again as .webp
+    static CLEANED: std::sync::Once = std::sync::Once::new();
+    CLEANED.call_once(|| { if let Ok(rd) = fs::read_dir(&dir) { for e in rd.flatten() { if e.path().extension().map_or(false, |x| x == "png") { let _ = fs::remove_file(e.path()); } } } });
+    fs::write(thumb_path(&st, &name, "webp"), png).map_err(e2s)?;
+    fs::write(thumb_path(&st, &name, "stamp"), stamp).map_err(e2s)
 }
 
 /// Teams grouped by identical number textures (back, chest, leg, name of the first kit): the picker shows one entry per group.
@@ -1019,6 +1062,102 @@ async fn sb_set_shape(app: AppHandle, folder: String, rel: String, index: usize,
     blocking(move || app.state::<AppState>().store()?.sb_set_shape(&folder, &rel, index, vertices).map_err(e2s)).await
 }
 // ---------------------------------------------------------------- competitions tab (see comps.rs)
+// ---------------------------------------------------------------- adboards (beta)
+/// The chosen ffmpeg.exe; the one the app installed when there is none (or it moved).
+fn ffmpeg_setting(app: &AppHandle) -> Option<String> {
+    let st = app.state::<AppState>();
+    let set = st.settings.lock().unwrap()["ffmpeg"].as_str().map(str::to_string).filter(|p| Path::new(p).is_file());
+    set.or_else(|| Some(ffmpeg::exe(&st.data_dir)).filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn ffmpeg_info(app: AppHandle) -> R<Value> {
+    blocking(move || {
+        let found = adboard::find_ffmpeg(ffmpeg_setting(&app).as_deref());
+        Ok(serde_json::json!({ "ours": ffmpeg::exe(&app.state::<AppState>().data_dir).is_file(), "found": found, "size": ffmpeg::SIZE }))
+    }).await
+}
+
+/// Points the setting at the installed copy (or clears it when `path` is None and it pointed there).
+fn set_ffmpeg(app: &AppHandle, path: Option<&Path>) -> R<Value> {
+    let st = app.state::<AppState>();
+    let ours = ffmpeg::exe(&st.data_dir);
+    {
+        let mut s = st.settings.lock().unwrap();
+        match path {
+            Some(p) => s["ffmpeg"] = Value::from(p.to_string_lossy().into_owned()),
+            None if s["ffmpeg"].as_str().is_some_and(|x| Path::new(x) == ours) => s["ffmpeg"] = Value::from(""),
+            None => {}
+        }
+    }
+    st.save_settings()?;
+    let s = st.settings.lock().unwrap().clone();
+    Ok(s)
+}
+
+/// Downloads ffmpeg (only when the user asks) and returns the new settings.
+#[tauri::command]
+async fn ffmpeg_install(app: AppHandle) -> R<Value> {
+    blocking(move || {
+        let a = app.clone();
+        let exe = ffmpeg::install(&app.state::<AppState>().data_dir, move |p| { let _ = a.emit("kc:ffmpeg-progress", p); }).map_err(|e| format!("{e:#}"))?;
+        set_ffmpeg(&app, Some(&exe))
+    }).await
+}
+
+#[tauri::command]
+async fn ffmpeg_remove(app: AppHandle) -> R<Value> {
+    blocking(move || {
+        ffmpeg::remove(&app.state::<AppState>().data_dir).map_err(e2s)?;
+        set_ffmpeg(&app, None)
+    }).await
+}
+#[tauri::command]
+async fn ab_list(app: AppHandle) -> R<adboard::AbList> {
+    blocking(move || app.state::<AppState>().store()?.ab_list(ffmpeg_setting(&app).as_deref()).map_err(e2s)).await
+}
+#[tauri::command]
+async fn ab_layout(app: AppHandle, name: String) -> R<String> {
+    blocking(move || Ok(app.state::<AppState>().store()?.ab_layout(&name).to_string())).await
+}
+#[tauri::command]
+async fn ab_player(app: AppHandle, source: String) -> R<tauri::ipc::Response> {
+    blocking(move || {
+        let exe = adboard::find_ffmpeg(ffmpeg_setting(&app).as_deref()).ok_or("Falta o ffmpeg (Definições)")?;
+        app.state::<AppState>().store()?.ab_player(&source, &exe).map(tauri::ipc::Response::new).map_err(e2s)
+    }).await
+}
+#[tauri::command]
+async fn ab_carpets(app: AppHandle, name: String) -> R<Vec<adboard::Carpet>> {
+    blocking(move || app.state::<AppState>().store()?.ab_carpets(&name).map_err(e2s)).await
+}
+#[tauri::command]
+async fn ab_preview(app: AppHandle, name: String, secs: u32) -> R<adboard::AbPreview> {
+    blocking(move || {
+        let exe = adboard::find_ffmpeg(ffmpeg_setting(&app).as_deref()).ok_or("Falta o ffmpeg (Definições)")?;
+        app.state::<AppState>().store()?.ab_preview(&name, secs.min(60), &exe).map_err(e2s)
+    }).await
+}
+#[tauri::command]
+async fn ab_load(app: AppHandle, name: String) -> R<Option<Value>> {
+    blocking(move || Ok(app.state::<AppState>().store()?.ab_load(&name))).await
+}
+#[tauri::command]
+async fn ab_save(app: AppHandle, design: Value, strips: Vec<String>) -> R<String> {
+    blocking(move || {
+        let pngs: Vec<Vec<u8>> = strips.iter().map(|s| kitlab::b64_decode(s.split(',').next_back().unwrap_or(""))).collect::<Option<_>>().ok_or("imagem inválida")?;
+        app.state::<AppState>().store()?.ab_save(&design, &pngs, ffmpeg_setting(&app).as_deref()).map_err(e2s)
+    }).await
+}
+#[tauri::command]
+async fn ab_delete(app: AppHandle, name: String) -> R<()> {
+    blocking(move || app.state::<AppState>().store()?.ab_delete(&name).map_err(e2s)).await
+}
+#[tauri::command]
+async fn ab_export_video(app: AppHandle, name: String, dest: String) -> R<()> {
+    blocking(move || app.state::<AppState>().store()?.ab_export_video(&name, Path::new(&dest), ffmpeg_setting(&app).as_deref()).map_err(e2s)).await
+}
+
 #[tauri::command]
 async fn comp_list(app: AppHandle) -> R<comps::Catalog> {
     blocking(move || {
@@ -1043,6 +1182,14 @@ async fn comp_team_stadium(app: AppHandle, team_id: u32, pick: Option<game::side
 #[tauri::command]
 async fn comp_team_set(app: AppHandle, team_id: u32, patch: Value) -> R<comps::CompState> {
     blocking(move || app.state::<AppState>().store()?.comp_team_set(team_id, &patch).map_err(e2s)).await
+}
+#[tauri::command]
+async fn ab_assigned(app: AppHandle) -> R<adboard::AbAssigned> {
+    blocking(move || app.state::<AppState>().store()?.ab_assigned().map_err(e2s)).await
+}
+#[tauri::command]
+async fn ab_assign(app: AppHandle, kind: String, id: i64, pattern: Option<String>) -> R<()> {
+    blocking(move || app.state::<AppState>().store()?.ab_assign(&kind, id, pattern).map_err(e2s)).await
 }
 #[tauri::command]
 async fn comp_reset_all(app: AppHandle) -> R<()> {
@@ -1185,6 +1332,28 @@ fn list_template_images(st: State<AppState>) -> Vec<Value> {
     walk(&base, "", 0, &re, &mut out);
     out
 }
+/// A texture of the templates folder (never a file outside it).
+fn template_image(dir: &Path, path: &str) -> R<PathBuf> {
+    let p = PathBuf::from(path);
+    let ok = p.extension().is_some_and(|x| ["png", "jpg", "jpeg", "webp"].iter().any(|e| x.eq_ignore_ascii_case(e)));
+    if !ok || !fs::canonicalize(&p).map_err(e2s)?.starts_with(fs::canonicalize(dir).map_err(e2s)?) { return Err("Ficheiro fora da pasta dos templates".into()); }
+    Ok(p)
+}
+/// Renames a texture (same folder, same extension) and returns the new path.
+#[tauri::command]
+fn rename_template_image(st: State<AppState>, path: String, name: String) -> R<String> {
+    let p = template_image(&template_dir(&st), &path)?;
+    let name = name.trim();
+    if name.is_empty() || name.contains(|c: char| c.is_control() || r#"\/:*?"<>|"#.contains(c)) { return Err("Nome inválido".into()); }
+    let ext = p.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let to = p.with_file_name(format!("{name}.{ext}"));
+    // a change of case only is the same file on Windows
+    if to.exists() && to.to_string_lossy().to_lowercase() != p.to_string_lossy().to_lowercase() { return Err("Já existe uma textura com esse nome".into()); }
+    fs::rename(&p, &to).map_err(e2s)?;
+    Ok(to.to_string_lossy().into_owned())
+}
+#[tauri::command]
+fn delete_template_image(st: State<AppState>, path: String) -> R<()> { fs::remove_file(template_image(&template_dir(&st), &path)?).map_err(e2s) }
 #[tauri::command]
 fn template_dir_path(st: State<AppState>) -> String { template_dir(&st).to_string_lossy().into_owned() }
 #[tauri::command]
@@ -1320,12 +1489,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { data_dir: dir, settings: Mutex::new(settings), gi: Mutex::new(None), teams: Mutex::new(vec![]) })
         .invoke_handler(tauri::generate_handler![
-            get_settings, get_version, check_update, install_update, save_settings, pick_folder, export_kitserver, pick_files, save_file, open_game, list_teams, read_kit_texture,
+            get_settings, get_version, check_update, install_update, save_settings, pick_folder, export_kitserver, pick_files, save_file, open_game, list_teams, read_kit_texture, thumb_stamp, thumb_get, thumb_put,
             read_emblem, read_model, list_collars, list_number_sets, list_number_groups, read_file, list_fonts, user_font_files, decode_image_file, fetch_url, list_library, list_textures, export_team,
             restore_original, list_snapshots, save_snapshot, rename_snapshot, delete_snapshot, activate_snapshot, load_snapshot_project,
-            export_snapshot_zip, list_stored_teams, read_stored_kit, remap_teams, list_map_lines, list_kit_folders, read_comp_badge, team_badge, list_badge_comps, read_referee_folder, list_comp_groups, check_kits, read_folder_kit, map_folders, backup_original_zip, open_path, save_draft, load_draft, delete_draft, list_drafts, launch_game, save_user_template, export_kitlab, save_psd, read_psd_flat, read_xcf_flat, read_kitlab, read_kitlab_bytes, analyze_texture, vectorize_mask, list_user_templates, delete_user_template, save_user_layers, list_user_layers, delete_user_layers, list_template_images, template_dir_path, screen_pixel, licence_hint,
+            export_snapshot_zip, list_stored_teams, read_stored_kit, remap_teams, list_map_lines, list_kit_folders, read_comp_badge, team_badge, list_badge_comps, read_referee_folder, list_comp_groups, check_kits, read_folder_kit, map_folders, backup_original_zip, open_path, save_draft, load_draft, delete_draft, list_drafts, launch_game, save_user_template, export_kitlab, save_psd, read_psd_flat, read_xcf_flat, read_kitlab, read_kitlab_bytes, analyze_texture, vectorize_mask, list_user_templates, delete_user_template, save_user_layers, list_user_layers, delete_user_layers, list_template_images, rename_template_image, delete_template_image, template_dir_path, screen_pixel, licence_hint,
             comp_list, comp_preview, comp_set, comp_team_stadium, comp_team_set, comp_reset_all, comp_pending, comp_apply, comp_export, comp_import,
             sb_files, sb_inspect, sb_texture, sb_make_copy, sb_import, sb_variants, sb_team_colors, sb_add_variant_file, sb_replace_texture, sb_export_texture, sb_plate_colors, sb_recolor, sb_set_uv, sb_set_shape, sb_scene, sb_anim, sb_export_images, sb_pieces, sb_export_psd, sb_import_images, sb_swap_images, sb_image_usage,
+            ab_list, ab_layout, ab_carpets, ab_player, ab_preview, ab_load, ab_save, ab_delete, ab_export_video, ab_assigned, ab_assign, ffmpeg_info, ffmpeg_install, ffmpeg_remove,
             script_result
         ])
         .setup(|app| {

@@ -1,7 +1,7 @@
 # PES KitLab, Kit Generator edition
 
 This folder is a copy of **PES KitLab** by bacoinz (https://github.com/bacoinz/PES-KitLab), taken from commit
-`b6bca87c0a25434a5f372eb31c30e39ac0b3d79a` of the upstream repository, used under the
+`aa3a05ada93dbb8f28c6cb633f885baa82a69b5e` (v0.6.165) of the upstream repository, used under the
 [PolyForm Noncommercial License 1.0.0](LICENSE.md) (kept here unchanged).
 
 Required Notice: Copyright 2026 bacoinz (https://github.com/bacoinz/PES-KitLab)

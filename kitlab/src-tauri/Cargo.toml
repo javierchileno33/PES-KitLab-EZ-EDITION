@@ -1,6 +1,6 @@
 [package]
 name = "pes-kit-creator"
-version = "0.6.138"
+version = "0.6.165"
 edition = "2021"
 description = "Portable kit creator for PES 2021 / Football Life"
 
@@ -23,6 +23,7 @@ texture2ddecoder = "0.1"
 intel_tex_2 = "0.5"
 rayon = "1"
 ureq = "2"
+sha2 = "0.10"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rand = "0.8"

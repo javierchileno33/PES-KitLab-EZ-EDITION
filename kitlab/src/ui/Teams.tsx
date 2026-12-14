@@ -1,11 +1,15 @@
 import { Pop, MenuList, type MenuItem } from './common'
 import { Icon } from './icons'
+import { GkBadge } from './GkBadge'
 import { askConfirm } from './dialogs'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { TeamInfo } from '@shared/types'
 import { useApp } from '../state'
 import { rgbaToCanvas, canvasToDataUrl } from '../compositor/images'
-import { frontThumb } from '../compositor/compose'
+import { composeKit } from '../compositor/compose'
+import { diskThumb, shirtThumbBytes, THUMB_V } from '../previews'
+import { upgradedThumbs, draftKey, draftThumbsDone } from '../draftThumbs'
+import type { DraftInfo } from '@shared/ipc'
 import { Snapshots } from './Snapshots'
 import { exportKitserverTeams } from '../state'
 import { SLOT_LABEL, migrateProject, type TeamProject } from '../model/design'
@@ -29,7 +33,7 @@ function useVisible(ref: React.RefObject<HTMLElement>): boolean {
 }
 
 /** Kit order on the cards: players first (p1, p2, …), then goalkeepers. */
-export const slotRank = (s: string): number => { const m = s.match(/^([a-z]+)(\d+)/i); if (!m) return 999; return (m[1].toLowerCase() === 'p' ? 0 : 100) + Number(m[2]) }
+export const slotRank = (s: string): number => { const m = s.match(/^([a-z]+)(\d+)(?:x(\d+))?/i); if (!m) return 999; return (m[1].toLowerCase() === 'p' ? 0 : 100) + Number(m[2]) + Number(m[3] ?? 0) / 100 }
 
 /** Mouse wheel over a kit row scrolls it sideways (only when it overflows, otherwise the page scrolls). */
 const wheelX = (el: HTMLDivElement | null): void => {
@@ -44,24 +48,60 @@ const wheelX = (el: HTMLDivElement | null): void => {
   }, { passive: false })
 }
 
-function KitThumb({ team, slot }: { team: TeamInfo; slot: string }): JSX.Element {
+/** Drafts with changes not yet imported into the game are yellow; the ones already imported are blue. */
+export const draftState = (d: DraftInfo): 'pending' | 'sent' => (!d.exportedAt || d.savedAt > d.exportedAt ? 'pending' : 'sent')
+
+/** Thumbnails without the versions (p1x1…): a V button at the bottom right of a kit that has some shows / hides them next to it. */
+function Versioned({ slots, render }: { slots: string[]; render: (slot: string, vbtn: JSX.Element | null, i: number) => JSX.Element }): JSX.Element {
+  const [open, setOpen] = useState<Set<string>>(new Set())
+  const isVer = (s: string): boolean => /x\d+$/.test(s)
+  const mains = slots.filter((s) => !isVer(s) || !slots.includes(s.replace(/x\d+$/, '')))
+  return <>{mains.map((m, i) => {
+    const vs = slots.filter((s) => isVer(s) && s.replace(/x\d+$/, '') === m)
+    const on = open.has(m)
+    const btn = vs.length ? <button className={'ver-btn' + (on ? ' on' : '')} title={on ? 'Esconder versões' : `Mostrar versões (${vs.length})`} onClick={(e) => { e.stopPropagation(); setOpen((o) => { const n = new Set(o); if (n.has(m)) n.delete(m); else n.add(m); return n }) }}>V</button> : null
+    return <Fragment key={m}>{render(m, btn, i)}{on && vs.map((v) => render(v, null, -1))}</Fragment>
+  })}</>
+}
+
+/** The kit thumbnails of a draft, in 3D (a spinner until they are ready). */
+export function DraftThumbs({ d, label }: { d: DraftInfo; label: (slot: string) => string }): JSX.Element {
+  const ref = useRef<HTMLDivElement>(null)
+  const vis = useVisible(ref)
+  const [thumbs, setThumbs] = useState<Record<string, string> | null>(() => draftThumbsDone.get(draftKey(d)) ?? null)
+  useEffect(() => {
+    if (!vis) return
+    let alive = true
+    void upgradedThumbs(d).then((t) => { if (alive) setThumbs(t) })
+    return () => { alive = false }
+  }, [vis, d])
+  const slots = Object.keys(thumbs && Object.keys(thumbs).length ? thumbs : d.thumbs).sort((a, b) => slotRank(a) - slotRank(b))
+  return <Versioned slots={slots} render={(slot, vbtn, i) => <div key={slot} ref={i === 0 ? ref : undefined} className="kit-thumb" title={label(slot)}>{thumbs?.[slot] ? <img src={thumbs[slot]} alt={slot} /> : thumbs ? <span className="muted">{slot}</span> : <span className="spinner" />}<GkBadge slot={slot} />{vbtn}</div>} />
+}
+
+function KitThumb({ team, slot, vbtn }: { team: TeamInfo; slot: string; vbtn?: JSX.Element | null }): JSX.Element {
   const key = `${team.id}:${slot}`
   const [src, setSrc] = useState(thumbCache.get(key) ?? '')
+  const [failed, setFailed] = useState(false) // no thumbnail to draw: the slot name instead of the spinner
   const ref = useRef<HTMLDivElement>(null)
   const vis = useVisible(ref)
   useEffect(() => {
     if (!vis || src) return
     let alive = true
-    window.kc.readKitTexture(team.id, slot, 'kit', 3).then(async (img) => {
-      if (!img || !alive) return
-      const b = await frontThumb(rgbaToCanvas(img), 96).convertToBlob()
-      const u = URL.createObjectURL(b)
+    void (async () => {
+      const collar = Number(team.slots.find((x) => x.slot === slot)?.config?.Collar) || 66
+      const stamp = `${await window.kc.thumbStamp(team.id, slot)}|c${collar}|${THUMB_V}`
+      const u = await diskThumb(`k_${team.id}_${slot}`, stamp, async () => {
+        const img = await window.kc.readKitTexture(team.id, slot, 'kit', 2)
+        return img ? shirtThumbBytes(rgbaToCanvas(img), collar) : undefined
+      })
+      if (!u) { if (alive) setFailed(true); return }
       thumbCache.set(key, u)
       if (alive) setSrc(u)
-    }).catch(() => undefined)
+    })().catch(() => { if (alive) setFailed(true) })
     return () => { alive = false }
   }, [vis, src, team.id, slot, key])
-  return <div ref={ref} className="kit-thumb" title={slot}>{src ? <img src={src} alt={slot} /> : <span className="muted">{slot}</span>}</div>
+  return <div ref={ref} className="kit-thumb" title={slot}>{src ? <img src={src} alt={slot} /> : failed ? <span className="muted">{slot}</span> : <span className="spinner" />}<GkBadge slot={slot} />{vbtn}</div>
 }
 
 /** Drops the cached crest of a team (after the Competitions tab changed it). */
@@ -90,6 +130,7 @@ const isPlayable = (t: TeamInfo): boolean => t.country !== REFEREES
 const CONTINENTS = ['Europa', 'África', 'América do Norte e Central', 'América do Sul', 'Ásia e Oceânia', 'Outros']
 const contRank = (l: string): number => { const i = CONTINENTS.indexOf(l); return i < 0 ? 99 : i }
 
+const PT = new Intl.Collator('pt')
 export function Teams(): JSX.Element {
   const { teams, openTeam, openDraft, drafts, exportTeams, refreshDrafts, bulkSelection, toggleBulk, setBulk, setView, notify, refreshTeams, progress, closedDrafts, setDraftClosed } = useApp()
   const closed = new Map(drafts.filter((d) => closedDrafts[d.teamId] === d.savedAt).map((d) => [d.teamId, d]))
@@ -102,12 +143,14 @@ export function Teams(): JSX.Element {
   const [withComps, setWithComps] = useState(true)
   const comps = compPending && withComps
   useEffect(() => { window.kc.compPending().then(setCompPending).catch(() => undefined) }, [])
+  // the selected teams with kits made in the app go again even without changes; no selection: the changed ones
+  const importIds = bulkSelection.length ? bulkSelection.filter((id) => draftOf.has(id)) : pendingIds
   const importAll = async (): Promise<void> => {
-    const what = [pendingIds.length ? `${pendingIds.length} equipa(s) com alterações` : '', comps ? 'as competições' : ''].filter(Boolean).join(' e ')
+    const what = [importIds.length ? `${importIds.length} equipa(s)` : '', comps ? 'as competições' : ''].filter(Boolean).join(' e ')
     if (!await askConfirm(`Importar ${what} para o jogo? Os originais podem ser repostos em "Versões".`, { ok: 'Importar' })) return
     try {
-      if (comps) { await window.kc.compApply(); setCompPending(false); await refreshTeams(); if (!pendingIds.length) notify('ok', 'Competições importadas para o jogo') }
-      if (pendingIds.length) await exportTeams(pendingIds)
+      if (comps) { await window.kc.compApply(); setCompPending(false); await refreshTeams(); if (!importIds.length) notify('ok', 'Competições importadas para o jogo') }
+      if (importIds.length) await exportTeams(importIds)
     } catch (e) { notify('err', String((e as Error)?.message ?? e)) }
   }
   // filters live in the app store so they survive switching to the editor and back
@@ -149,9 +192,9 @@ export function Teams(): JSX.Element {
       }))
   }, [teams])
   const filtered = useMemo(() => teams.filter((t) =>
-    (t.country === REFEREES) === (country === REFEREES) && (!country || t.country === country) && (!league || t.league === league) && (kitsF === 'all' || (kitsF === 'with' ? t.slots.length > 0 : t.slots.length === 0)) &&
+    (t.country === REFEREES) === (country === REFEREES) && (!country || t.country === country) && (!league || t.league === league) && (kitsF === 'all' || (kitsF === 'made' ? draftOf.has(t.id) : kitsF === 'with' ? t.slots.length > 0 : t.slots.length === 0)) &&
     (!q || t.name.toLowerCase().includes(q.toLowerCase()) || String(t.id) === q)
-  ).sort((a, b) => (a.tier ?? 99) - (b.tier ?? 99) || a.league.localeCompare(b.league, 'pt') || a.name.localeCompare(b.name, 'pt')), [teams, country, league, q, kitsF])
+  ).sort((a, b) => (a.tier ?? 99) - (b.tier ?? 99) || PT.compare(a.league, b.league) || PT.compare(a.name, b.name)), [teams, country, league, q, kitsF, drafts])
   const list = useMemo(() => filtered.slice(0, 400), [filtered])
   const refCount = teams.filter((t) => !isPlayable(t)).length
   const sel = new Set(bulkSelection)
@@ -173,7 +216,7 @@ export function Teams(): JSX.Element {
   }
 
   const renderCard = (t: TeamInfo, i: number): JSX.Element => (
-            <div key={t.id} className={'team-card' + (sel.has(t.id) ? ' selected' : '') + (i < 12 ? ' pv-in' : '')} style={i < 12 ? { animationDelay: i * 30 + 'ms' } : undefined}>
+            <div key={t.id} className={'team-card' + (sel.has(t.id) ? ' selected' : '') + (draftOf.has(t.id) ? ' dr-' + draftState(draftOf.get(t.id)!) : '') + (i < 12 ? ' pv-in' : '')} style={i < 12 ? { animationDelay: i * 30 + 'ms' } : undefined}>
               <div className="team-top">
                 <input type="checkbox" checked={sel.has(t.id)} onChange={() => toggleBulk(t.id)} />
                 <Emblem id={t.id} badge={t.country === REFEREES ? t.abbr : undefined} />
@@ -185,14 +228,14 @@ export function Teams(): JSX.Element {
               </div>
               <div className="kits-row" ref={wheelX}>
                 {draftOf.has(t.id)
-                  ? Object.entries(draftOf.get(t.id)!.thumbs).sort((a, b) => slotRank(a[0]) - slotRank(b[0])).map(([slot, src]) => <div key={slot} className="kit-thumb draft" title={slot + ' (editado)'}><img src={src} alt={slot} /></div>)
-                  : [...t.slots].sort((a, b) => slotRank(a.slot) - slotRank(b.slot)).map((s) => <KitThumb key={s.slot} team={t} slot={s.slot} />)}
+                  ? <DraftThumbs d={draftOf.get(t.id)!} label={(slot) => slot + ' (editado)'} />
+                  : <Versioned slots={[...t.slots].sort((a, b) => slotRank(a.slot) - slotRank(b.slot)).map((s) => s.slot)} render={(slot, vbtn) => <KitThumb key={slot} team={t} slot={slot} vbtn={vbtn} />} />}
                 {!draftOf.has(t.id) && !t.slots.length && <span className="muted small">Sem kits no jogo</span>}
               </div>
               <div className="team-actions">
                 {draftOf.has(t.id) ? (
                   <>
-                    <button className="btn small primary" onClick={async () => { if (await leaveOk()) openDraft(t.id) }}>Continuar edição</button>
+                    <button className={'btn small edit-' + draftState(draftOf.get(t.id)!)} onClick={async () => { if (await leaveOk()) openDraft(t.id) }}>Continuar edição</button>
                     <button className="btn small danger-fill" title="Fecha este projeto sem apagar os kits" onClick={() => setDraftClosed(draftOf.get(t.id)!, true)}>Não continuar edição</button>
                     {isPending(t.id) && <button className="btn small" title="Escreve esta equipa no jogo" disabled={!!progress} onClick={() => exportTeams([t.id])}>Importar para o jogo</button>}
                   </>
@@ -218,9 +261,10 @@ export function Teams(): JSX.Element {
                   {(close) => (
                     <MenuList close={close} items={[
                       ...(draftOf.has(t.id) ? [
-                        { label: 'Exportar para o Sider', icon: 'folder', disabled: !!progress, title: 'Guarda os kits desta equipa numa pasta, no formato kitserver', onClick: () => exportKitserverTeams([t.id]) },
+                        { label: 'Exportar versão Sider', icon: 'folder', disabled: !!progress, title: 'Guarda os kits desta equipa numa pasta, no formato kitserver', onClick: () => exportKitserverTeams([t.id]) },
                         { label: 'Exportar .kitlab', icon: 'upload', title: 'Grava os kits guardados desta equipa que escolheres num só ficheiro .kitlab (com emblema, marca e imagens) para partilhar', onClick: () => exportKitlabOf(t) }
                       ] as MenuItem[] : []),
+                      { label: 'Abrir pasta no Sider', icon: 'folder', disabled: !t.kitFolder, title: t.kitFolder ? 'Abre a pasta dos kits desta equipa dentro do Sider do jogo' : 'Esta equipa não tem pasta no Sider kit-server', onClick: () => { const root = useApp.getState().status?.kitsRoot; if (root && t.kitFolder) void window.kc.openPath(`${root}\\${t.kitFolder}`.replace(/\//g, '\\')) } },
                       { label: 'Importar .kitlab', icon: 'download', title: 'Abre um ficheiro .kitlab e põe os kits numa versão nova desta equipa', onClick: () => pickKitlab(t.id) },
                       { label: 'Versões…', icon: 'history', onClick: () => setSnapTeam(t) },
                       ...(draftOf.has(t.id) ? ['sep', { label: 'Recomeçar…', icon: 'trash', danger: true, title: 'Apaga o rascunho guardado (não mexe no jogo nem nas versões exportadas)', onClick: async () => {
@@ -257,7 +301,7 @@ export function Teams(): JSX.Element {
       <aside className="leagues">
         <div className="leagues-fixed">
           <button className={'league' + (showRecent ? ' active' : '')} onClick={() => setF({ recent: true })}><b className="grow">Kits recentes</b></button>
-          <button className={'league' + (tpl !== null ? ' active' : '')} onClick={() => setF({ tpl: '' })}><b className="grow">Templates</b><span>{[...tplRows.byBrand.values()].reduce((n, l) => n + l.length, 0)}</span></button>
+          <button className={'league' + (tpl !== null ? ' active' : '')} onClick={() => setF({ tpl: '' })}><b className="grow">Templates</b><span>{[...tplRows.byBrand.values()].reduce((n, l) => n + l.filter((t) => !t.png).length, 0)}</span></button>
         </div>
         <div className="leagues-head">Países e ligas</div>
         <button className={'league' + (!showRecent && tpl === null && !league && !country ? ' active' : '')} onClick={() => { setF({ league: '', country: '', recent: false }) }}>Todas <span>{teams.filter(isPlayable).length}</span></button>
@@ -286,11 +330,14 @@ export function Teams(): JSX.Element {
             <button className={'league' + (!showRecent && tpl === null && country === REFEREES ? ' active' : '')} onClick={() => { setCountry(REFEREES); setLeague('') }}><b className="grow">Kits de árbitro</b><span>{refCount}</span></button>
           </>
         )}
+        <div className="leagues-foot">
+          <button className="btn small" title="Abre um ficheiro .kitlab e põe os kits numa versão nova de uma equipa (também podes arrastar o ficheiro para a janela)" onClick={() => pickKitlab()}><Icon name="download" size={12} /> Importar .kitlab</button>
+        </div>
       </aside>
       {tpl !== null ? <section className="team-list"><TemplatesView row={tpl} /></section> : showRecent ? <section className="team-list"><Recent /></section> : <section className="team-list">
         <div className="toolbar">
           <input className="search" placeholder="Pesquisar equipa ou ID…" value={q} onChange={(e) => setQ(e.target.value)} />
-          <select value={kitsF} onChange={(e) => setF({ kits: e.target.value as 'all' | 'with' | 'without' })}><option value="all">Todas as equipas</option><option value="with">Só com kits</option><option value="without">Sem kits</option></select>
+          <select value={kitsF} onChange={(e) => setF({ kits: e.target.value as typeof kitsF })}><option value="all">Todas as equipas</option><option value="with">Com Kits</option><option value="made">Kits Criados</option><option value="without">Sem kits</option></select>
           <label className="fh-size" title="Tamanho dos cartões"><Icon name="image" size={14} /><input type="range" aria-label="Tamanho dos cartões" min={240} max={640} value={gridW} onChange={(e) => { const v = Number(e.target.value); setGridW(v); try { localStorage.setItem('kc.teamGrid', String(v)) } catch { /* ignore */ } }} /></label>
           <div className="grow" />
           <button className="btn ghost" title="Cria um template de kit (com a marca que escolheres) e abre-o no editor" onClick={() => setNewTpl(true)}><Icon name="plus" size={14} /> Criar novo template</button>
@@ -314,8 +361,8 @@ export function Teams(): JSX.Element {
               {bulkSelection.length > 0 && <button className="btn small ghost" onClick={() => setBulk([])}>Limpar seleção</button>}
               <div className="grow" />
               {compPending && <label className="small" title="Importa também as alterações do separador Competições (logos, badges, bolas, estádios, scoreboards, equipas e pacotes importados)"><input type="checkbox" checked={withComps} onChange={(e) => setWithComps(e.target.checked)} /> Incluir competições</label>}
-              <button className={'btn' + (bulkSelection.length ? '' : ' primary')} disabled={(!pendingIds.length && !comps) || !!progress} title="Escreve no jogo todas as equipas com alterações guardadas" onClick={() => void importAll()}><Icon name="upload" size={14} /> Importar para o jogo{pendingIds.length || !comps ? ` (${pendingIds.length})` : ''}</button>
-              {bulkSelection.length > 0 && <button className="btn" disabled={!!progress} title="Guarda os kits das equipas selecionadas numa pasta (uma pasta por clube), no formato do Sider kit-server" onClick={() => exportKitserverTeams(bulkSelection)}>Exportar para o Sider ({bulkSelection.length})</button>}
+              <button className={'btn' + (bulkSelection.length ? '' : ' primary')} disabled={(!importIds.length && !comps) || !!progress} title="Escreve no jogo as equipas selecionadas com kits criados na app; sem seleção, as que têm alterações" onClick={() => void importAll()}><Icon name="upload" size={14} /> Importar para o jogo{importIds.length || !comps ? ` (${importIds.length})` : ''}</button>
+              {bulkSelection.length > 0 && <button className="btn" disabled={!!progress} title="Guarda os kits das equipas selecionadas numa pasta (uma pasta por clube), no formato do Sider kit-server" onClick={() => exportKitserverTeams(bulkSelection)}>Exportar versão Sider ({bulkSelection.length})</button>}
               {bulkSelection.length > 0 && <button className="btn primary" onClick={() => setView('bulk')}>Gerar em massa ({bulkSelection.length}) →</button>}
             </div>
           </div>

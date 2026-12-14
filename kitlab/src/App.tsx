@@ -2,7 +2,7 @@
 import { Icon } from './ui/icons'
 import { DialogHost } from './ui/dialogs'
 import { installSliders } from './ui/sliders'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, Fragment } from 'react'
 import { useApp, type View } from './state'
 import { Teams } from './ui/Teams'
 import { Editor } from './ui/Editor'
@@ -18,14 +18,17 @@ import { setLang } from './i18n'
 import { Competitions } from './ui/Competitions'
 import { Scoreboards } from './ui/Scoreboards'
 import { SbTab } from './ui/sb/SbTab'
+import { AbTab } from './ui/ab/AbTab'
 import { CommandPalette, ShortcutSheet } from './ui/CommandPalette'
 import { installShortcuts, registerHandlers, setUserKeys } from './ui/shortcuts'
 import { KitlabDialogs } from './ui/KitlabImportModal'
-import { dropKitlab, pickKitlab } from './kitlab'
+import { dropKitlab } from './kitlab'
 
 const BETA = import.meta.env.VITE_BETA === '1' ? ' beta' : ''
 // public releases leave the unfinished Scoreboards tabs out: build with VITE_NO_SB=1
-const NAV = ([['teams', 'Kits'], ['editor', 'Editor'], ['bulk', 'Gerador em massa'], ['analyzer', 'Analisador'], ['competitions', 'Competições'], ['sb', 'Scoreboards'], ['scoreboards', 'Scoreboards (old)'], ['library', 'Biblioteca'], ['settings', 'Definições']] as [View, string][]).filter(([v]) => import.meta.env.VITE_NO_SB !== '1' || (v !== 'sb' && v !== 'scoreboards'))
+// a thin line before these splits the tabs in three: kits, competitions and adboards, the rest
+const NAV_SEP: View[] = ['competitions', 'library']
+const NAV = ([['teams', 'Kits'], ['editor', 'Editor'], ['bulk', 'Gerador em massa'], ['analyzer', 'Analisador'], ['competitions', 'Competições'], ['sb', 'Scoreboards'], ['scoreboards', 'Scoreboards (old)'], ['ab', 'Adboard'], ['library', 'Biblioteca'], ['settings', 'Definições']] as [View, string][]).filter(([v]) => import.meta.env.VITE_NO_SB !== '1' || (v !== 'sb' && v !== 'scoreboards'))
 
 function Wordmark(): JSX.Element {
   return <span className="wordmark">PES Kit<span>Lab</span></span>
@@ -102,7 +105,7 @@ export function App(): JSX.Element {
   useEffect(() => { init().finally(() => setBooting(false)); window.kc.getVersion().then(setVersion) }, [init])
   // look for a new version once, when the settings are loaded (Definições → Verificar ao abrir)
   const hasSettings = useApp((s) => !!s.settings)
-  const autoUpd = useApp((s) => s.settings?.autoUpdateCheck ?? false)
+  const autoUpd = useApp((s) => s.settings?.autoUpdateCheck ?? true)
   useEffect(() => { if (hasSettings && autoUpd) void checkForUpdates(false, () => undefined) }, [hasSettings]) // eslint-disable-line react-hooks/exhaustive-deps
   // stored kits whose team id changed in the game (world update): once per start, when the game is loaded
   const gameReady = useApp((s) => !!s.status)
@@ -153,20 +156,22 @@ export function App(): JSX.Element {
         {status && (
           <nav>
             {NAV.map(([v, l]) => (
-              <button key={v} className={'nav' + (view === v ? ' active' : '')} onClick={() => setView(v)} disabled={v === 'editor' && !project}>{l}</button>
+              <Fragment key={v}>
+              {NAV_SEP.includes(v) && <span className="nav-sep" aria-hidden="true" />}
+              <button className={'nav' + (view === v ? ' active' : '')} onClick={() => setView(v)} disabled={v === 'editor' && !project}>{l}</button>
+              </Fragment>
             ))}
           </nav>
         )}
         <div className="grow" />
         {status && progress && <div className="progress"><span className="spinner" />{progress}</div>}
-        <button className="btn small" title="Abre um ficheiro .kitlab e põe os kits numa versão nova de uma equipa (também podes arrastar o ficheiro para a janela)" onClick={() => pickKitlab()}><Icon name="download" size={12} /> Importar .kitlab</button>
         <button className="btn play small" title="Arranca o Sider (se não estiver aberto) e depois o jogo" onClick={() => {
           window.kc.launchGame().then((m) => notify('ok', m), (e) => notify('err', String((e as Error)?.message ?? e)))
         }}><Icon name="play" size={12} /> Abrir jogo</button>
         <div className="game-chip" title={status.root}>{status.teamCount} equipas · {status.kitsRoot ? 'Sider kit-server ✓' : 'sem kit-server'}</div>
       </header>}
       <main className="content">
-        {!status ? <Splash version={version} booting={booting} /> : view === 'teams' ? <Teams /> : view === 'editor' && project ? <Editor /> : view === 'bulk' ? <Bulk /> : view === 'analyzer' ? <Analyzer /> : view === 'competitions' ? <Competitions /> : view === 'sb' ? <SbTab /> : view === 'scoreboards' ? <Scoreboards /> : view === 'library' ? <Library /> : view === 'settings' ? <Settings /> : <Teams />}
+        {!status ? <Splash version={version} booting={booting} /> : view === 'teams' ? <Teams /> : view === 'editor' && project ? <Editor /> : view === 'bulk' ? <Bulk /> : view === 'analyzer' ? <Analyzer /> : view === 'competitions' ? <Competitions /> : view === 'sb' ? <SbTab /> : view === 'ab' ? <AbTab /> : view === 'scoreboards' ? <Scoreboards /> : view === 'library' ? <Library /> : view === 'settings' ? <Settings /> : <Teams />}
       </main>
       <KitlabDialogs />
       <UpdateModal />

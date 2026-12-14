@@ -10,11 +10,12 @@ import { useApp } from '../state'
 import { LIGHT_PRESETS, readLight } from '../three/KitViewer'
 import { ColorInput } from './common'
 import { GUIDE_COLOR, PRESET_COLOR, SNAP_ANGLE } from './guides'
-import { Footer, KofiButton } from './Footer'
+import { DiscordButton, Footer, KofiButton } from './Footer'
 import { ShortcutSettings } from './ShortcutSettings'
 import { checkForUpdates } from './UpdateModal'
 import { checkWorldMismatch } from './WorldMismatch'
 import { KitCheck } from './KitCheck'
+import { FfmpegSetup } from './ab/Ffmpeg'
 import type { Settings as S } from '@shared/ipc'
 
 const ls = (k: string, d: string): string => { try { return localStorage.getItem(k) ?? d } catch { return d } }
@@ -40,7 +41,7 @@ export function Settings(): JSX.Element {
       <section className="set-card">
         <h3>Geral</h3>
         <div className="set-sub" data-notr>Idioma · Language</div>
-        {sel(settings?.lang ?? 'en', [['pt', 'Português'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['it', 'Italiano']], (lang) => { void save({ lang: lang as S['lang'] }); notify('ok', lang === 'pt' ? 'Idioma: Português' : lang === 'en' ? 'Language: English' : lang === 'fr' ? 'Langue : français' : lang === 'de' ? 'Sprache: Deutsch' : lang === 'it' ? 'Lingua: italiano' : 'Idioma: Español') })}
+        {sel(settings?.lang ?? 'pt', [['pt', 'Português'], ['en', 'English'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['it', 'Italiano']], (lang) => { void save({ lang: lang as S['lang'] }); notify('ok', lang === 'pt' ? 'Idioma: Português' : lang === 'en' ? 'Language: English' : lang === 'fr' ? 'Langue : français' : lang === 'de' ? 'Sprache: Deutsch' : lang === 'it' ? 'Lingua: italiano' : 'Idioma: Español') })}
 
         <div className="set-sub">Pasta do jogo</div>
         <div className="set-row"><code className="grow">{settings?.gameRoot ?? status?.root ?? '—'}</code>
@@ -67,12 +68,18 @@ export function Settings(): JSX.Element {
         <div className="set-row">
           <button className="btn small" onClick={() => void checkForUpdates(true, notify)}>Verificar atualização</button>
         </div>
-        <label className="check"><input type="checkbox" checked={settings?.autoUpdateCheck ?? false} onChange={(e) => save({ autoUpdateCheck: e.target.checked })} /> Verificar ao abrir o programa</label>
+        <label className="check"><input type="checkbox" checked={settings?.autoUpdateCheck ?? true} onChange={(e) => save({ autoUpdateCheck: e.target.checked })} /> Verificar ao abrir o programa</label>
         <div className="set-sub">Mundo do jogo</div>
         <div className="set-row">
           <button className="btn small" onClick={() => void checkWorldMismatch(true)} title="Compara os kits guardados em KitCreatorData/teams com as equipas do jogo (depois de atualizar o mundo)">Verificar IDs das equipas</button>
         </div>
-
+            <div className="set-sub">Adboards · ffmpeg.exe</div>
+            <div className="set-row"><code className="grow" data-notr>{settings?.ffmpeg || 'ffmpeg (PATH)'}</code>
+              <button className="btn small" onClick={async () => { const [f] = await window.kc.pickFiles([{ name: 'ffmpeg', extensions: ['exe'] }]); if (f) await save({ ffmpeg: f }) }}>Alterar…</button>
+              {settings?.ffmpeg && <button className="btn small ghost" onClick={() => void save({ ffmpeg: '' })}>Limpar</button>}
+            </div>
+            <FfmpegSetup />
+            <div className="muted small">Os adboards do jogo são vídeos: a app usa o ffmpeg para os ler e criar.</div>
       </section>
 
       <section className="set-card">
@@ -136,6 +143,8 @@ export function Settings(): JSX.Element {
         <h3>Apoiar o projeto</h3>
         <div className="muted small">O PES KitLab é gratuito. Se te poupa tempo, podes ajudar a manter o desenvolvimento.</div>
         <div className="set-row"><KofiButton /></div>
+        <div className="set-row"><DiscordButton /></div>
+        <div className="muted small">Servidor da comunidade: partilha templates, assets e kits que criaste, abre tickets de bugs e pede acesso à beta.</div>
       </section>
     </div>
     <Footer />

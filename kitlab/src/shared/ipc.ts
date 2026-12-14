@@ -24,6 +24,8 @@ export type GuidePart = 'shirt' | 'sleeves' | 'shorts' | 'socks' | 'collar' | 'a
 export interface Guide { id: string; axis: 'h' | 'v'; pos: number; label: string; /** the textures it shows on (none = everywhere) */ parts?: GuidePart[]; /** the preset it came from */ preset?: string }
 
 export interface Settings {
+  /** brand tag of each PNG kit texture (path → brand key) */
+  pngBrands?: Record<string, string>
   guidePresets?: { name: string; guides: Guide[] }[]
   guideColor?: string
   /** colour of the guides that came from a preset */
@@ -50,6 +52,8 @@ export interface Settings {
   previewBase?: string
   /** save the open team every N minutes (0 / undefined = off) */
   autoSave?: 0 | 2 | 5 | 10 | 15
+  /** ffmpeg.exe for the adboard videos (beta); empty = the one on the PATH */
+  ffmpeg?: string
   /** look for a new version when the program opens (default on) */
   autoUpdateCheck?: boolean
   /** keyboard shortcuts the user changed: command id → key combo (null = none); the rest keep their defaults */
@@ -62,6 +66,7 @@ export interface NumberSet { id: string; label: string; back?: string; leg?: str
 
 export interface DraftInfo { teamId: number; savedAt: string; exportedAt?: string; thumbs: Record<string, string> }
 
+export type AbPicks = { comps: Record<string, string>; teams: Record<string, string> }
 export type KitlabRaw = { kit: unknown; assets: Record<string, { name: string; dataUrl: string; w: number; h: number }> }
 export interface ExportResult { ok: boolean; message: string; folder?: string; snapshotId?: string }
 
@@ -92,6 +97,9 @@ export interface KcApi {
 
   openGame(root: string): Promise<GameStatus>
   listTeams(): Promise<TeamInfo[]>
+  thumbStamp(teamId: number, slot: string): Promise<string>
+  thumbGet(name: string, stamp: string): Promise<Uint8Array | null>
+  thumbPut(name: string, stamp: string, png: Uint8Array): Promise<void>
   readKitTexture(teamId: number, slot: string, part: 'kit' | 'back' | 'leg' | 'name' | 'chest', mip: number): Promise<RgbaImage | null>
   readEmblem(teamId: number): Promise<Uint8Array | null>
   readModel(name: string): Promise<MeshDto[]>
@@ -132,6 +140,28 @@ export interface KcApi {
   listCompGroups(): Promise<CompGroup[]>
   /** Competitions tab: catalogue, previews (PNG data URL), edits (stored in KitCreatorData and written to the Sider maps), share pack */
   compList(): Promise<CompCatalog>
+  // adboards (beta)
+  abList(): Promise<AbList>
+  /** a small video (data URL) of a pattern or of a video file, for the editor's player */
+  abCarpets(name: string): Promise<AbCarpet[]>
+  abPlayer(source: string): Promise<string>
+  /** 'loop' | 'centre' | 'sides': which of the editor's board layouts a pattern's models use */
+  abLayout(name: string): Promise<string>
+  /** one picture per second of the first `secs` seconds of a pattern's video, stacked */
+  abPreview(name: string, secs: number): Promise<AbPreview>
+  abLoad(name: string): Promise<unknown>
+  abSave(design: unknown, strips: string[]): Promise<string>
+  abDelete(name: string): Promise<void>
+  abExportVideo(name: string, dest: string): Promise<void>
+  /** which pattern each competition and club shows, and the picks made in the Competitions tab */
+  /** the ffmpeg in use and whether the app installed its own copy; `size` is the download in bytes */
+  ffmpegInfo(): Promise<{ ours: boolean; found: string | null; size: number }>
+  /** downloads and installs ffmpeg into KitCreatorData (only on the user's click) */
+  ffmpegInstall(): Promise<Settings>
+  ffmpegRemove(): Promise<Settings>
+  onFfmpegProgress(cb: (pct: number) => void): () => void
+  abAssigned(): Promise<{ now: AbPicks; mine: AbPicks }>
+  abAssign(kind: 'comp' | 'team', id: number, pattern: string | null): Promise<void>
   compPreview(kind: 'stadium' | 'ball' | 'logo' | 'badge' | 'coach' | 'emblem' | 'scoreboard', key: string): Promise<string | null>
   compSet(id: number, patch: CompPatch): Promise<CompState>
   compTeamStadium(teamId: number, pick: StadiumPick | null): Promise<CompState>
@@ -180,7 +210,7 @@ export interface KcApi {
   /** named shirt templates (KitCreatorData/templates): JSON of { id, name, date, kit, assets } */
   saveUserTemplate(id: string, json: string): Promise<void>
   /** .kitlab: writes the file (save dialog; null = cancelled) / reads and checks one */
-  exportKitlab(name: string, manifest: string, assets: { id: string; dataUrl: string }[]): Promise<string | null>
+  exportKitlab(name: string, manifest: string, assets: { id: string; dataUrl: string }[], previews: { id: string; dataUrl: string }[]): Promise<string | null>
   /** texture analyser: splits a kit texture (PNG data URL) into colour masks and details (see analyze.ts) */
   /** texture analyser, phase B: a flat-colour mask (PNG data URL) as closed Bézier paths in texture px */
   vectorizeMask(dataUrl: string, opts: { tolerance?: number; minArea?: number; corner?: number }): Promise<unknown>
@@ -196,6 +226,8 @@ export interface KcApi {
   deleteUserTemplate(id: string): Promise<void>
   /** full kit textures (PNG / JPG) in KitCreatorData/templates */
   listTemplateImages(): Promise<{ path: string; name: string; category: string }[]>
+  renameTemplateImage(path: string, name: string): Promise<string>
+  deleteTemplateImage(path: string): Promise<void>
   templateDirPath(): Promise<string>
   /** colour of the screen pixel under the mouse (eyedropper) */
   screenPixel(): Promise<string>
@@ -250,3 +282,17 @@ export interface SbImage { name: string; rel: string; tex: number; x: number; y:
 /** A piece of a pack image a scene draws; `m` maps its pixels to scene px. */
 export interface SbPiece extends SbImage { m: number[] }
 export interface SbColor { rgb: [number, number, number]; count: number }
+
+export interface AbPattern { name: string; source: 'pack' | 'game' | 'own'; conds: { compeid: number; hometeamid: number; pattern: string }[]; label: string | null }
+export interface AbList { patterns: AbPattern[]; ffmpeg: string | null }
+export interface AbPreview { url: string; count: number; width: number; height: number }
+/** a carpet on the grass beside a goal: one texture, the part of it that shows and where it lies */
+export interface AbCarpet {
+  face: string
+  side: 'left' | 'right'
+  width: number
+  height: number
+  rect: [number, number, number, number]
+  image: string | null
+  places: { points: [number, number, number, number][]; tris: number[] }[]
+}

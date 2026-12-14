@@ -51,6 +51,8 @@ export interface KitlabSource {
   kind: 'team' | 'templates'
   name: string
   team: string
+  /** kits of a team: whose numbers, name and competition badge the previews take */
+  teamId?: number
   items: { key: string; label: string; kit: KitDesign; brand?: string }[]
   assets: Record<string, Asset>
   /** the team's crest / brand, given to kits made from a game texture */
@@ -59,7 +61,7 @@ export interface KitlabSource {
 }
 
 export const teamSource = (project: TeamProject): KitlabSource => ({
-  kind: 'team', name: project.teamName, team: project.teamName, assets: project.assets,
+  kind: 'team', name: project.teamName, team: project.teamName, teamId: project.teamId, assets: project.assets,
   items: project.kits.map((k) => ({ key: k.slot, label: SLOT_LABEL[k.slot] ?? k.slot, kit: k })),
   crestId: project.crestAssetId, brandId: project.kits.map(brandIdOf).find((id) => id && project.assets[id])
 })
@@ -84,21 +86,39 @@ export function sponsorCount(k: KitDesign): number {
   return lists.reduce((n, l) => n + (l ?? []).filter((x) => x.assetId).length, 0) + single.filter((x) => x?.assetId).length
 }
 
+/** Takes every sponsor and non-brand sleeve badge off the kit (in place). */
+function dropSponsors(L: KitDesign['logos']): void {
+  const off = (lp: LogoPlacement): LogoPlacement => ({ ...lp, assetId: undefined, enabled: false })
+  L.sponsors = []; L.backSponsors = []; L.shortsSponsors = []; L.socksSponsors = []
+  L.sleeveBadges = (L.sleeveBadges ?? []).filter((b) => b.brand)
+  L.sponsor = off(L.sponsor); L.backSponsor = off(L.backSponsor); L.sleeveBadge = off(L.sleeveBadge)
+  if (L.shortsSponsor) L.shortsSponsor = off(L.shortsSponsor)
+}
+
 // ---------------------------------------------------------------- export
 export interface ExportOutcome { path: string | null; assets: number }
 
 export interface BuiltKitlab { fileName: string; manifest: string; assets: { id: string; dataUrl: string }[] }
 
-/** The manifest and images of these items of the source. Crest and brand are always included, also for kits that come from the game. */
-export function buildKitlabFrom(src: KitlabSource, keys: string[], version: string): BuiltKitlab {
+/**
+ * The manifest and images of these items of the source. Crest and brand are always included, also for kits that come from the game.
+ * `template`: only the brand, the numbers / name and the design go in (no crest, sponsors or other badges).
+ */
+export function buildKitlabFrom(src: KitlabSource, keys: string[], version: string, template = false): BuiltKitlab {
   const chosen = src.items.filter((it) => keys.includes(it.key))
   if (src.kind === 'team') chosen.sort((a, b) => slotOrder(a.kit.slot, b.kit.slot))
   if (!chosen.length) throw new Error('Escolhe pelo menos um equipamento.')
   const has = (id?: string): string | undefined => (id && src.assets[id] ? id : undefined)
   const kits = chosen.map((it) => {
     const k = clone(it.kit)
+    if (template) {
+      const L = k.logos
+      L.crest = { ...L.crest, assetId: undefined, enabled: false }
+      L.shortsCrest = { ...L.shortsCrest, assetId: undefined, enabled: false }
+      dropSponsors(L)
+    }
     // kits made from a game texture have no logos of their own: give them the team's crest and brand so the file has them
-    const crestId = crestIdOf(k) ?? has(src.crestId)
+    const crestId = template ? undefined : crestIdOf(k) ?? has(src.crestId)
     if (crestId && !k.logos.crest.assetId) k.logos.crest.assetId = crestId
     const brandId = brandIdOf(k) ?? has(src.brandId)
     if (brandId && !k.logos.brand.assetId) k.logos.brand.assetId = brandId
@@ -128,7 +148,7 @@ export function buildKitlabFrom(src: KitlabSource, keys: string[], version: stri
       return [map[id], { name: a.name, w: a.w, h: a.h, role }]
     }))
   }
-  const base = one.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'kit'
+  const base = (template ? one + ' (template)' : one).replace(/[\\/:*?"<>|]+/g, '_').trim() || 'kit'
   return { fileName: base + '.kitlab', manifest: JSON.stringify(manifest), assets: ids.map((id) => ({ id: map[id], dataUrl: src.assets[id].dataUrl })) }
 }
 
@@ -136,9 +156,9 @@ export function buildKitlabFrom(src: KitlabSource, keys: string[], version: stri
 export const buildKitlab = (project: TeamProject, slots: string[], version: string): BuiltKitlab => buildKitlabFrom(teamSource(project), slots, version)
 
 /** Writes the items as one `.kitlab` (save dialog). */
-export async function exportKitlab(src: KitlabSource, keys: string[], version: string): Promise<ExportOutcome> {
-  const b = buildKitlabFrom(src, keys, version)
-  return { path: await window.kc.exportKitlab(b.fileName, b.manifest, b.assets), assets: b.assets.length }
+export async function exportKitlab(src: KitlabSource, keys: string[], version: string, template = false, previews: { id: string; dataUrl: string }[] = []): Promise<ExportOutcome> {
+  const b = buildKitlabFrom(src, keys, version, template)
+  return { path: await window.kc.exportKitlab(b.fileName, b.manifest, b.assets, previews), assets: b.assets.length }
 }
 
 const SHARE_WARN = 'O ficheiro .kitlab leva o emblema, a marca e todas as imagens dos kits. Logótipos e marcas oficiais podem ter direitos de autor: partilha-o só se tiveres esse direito. Exportar?'
@@ -235,7 +255,6 @@ export function applyKitlab(project: TeamProject, f: ParsedKitlab, picks: Kitlab
   for (const id of Object.keys(f.assets)) { let n = uid(); while (project.assets[n] || Object.values(idMap).includes(n)) n = uid(); idMap[id] = n }
   const { crest: teamCrest, brand: teamBrand } = teamLogos(project)
   const use = (lp: LogoPlacement, a: Asset | undefined): LogoPlacement => (a ? { ...lp, assetId: a.id } : { ...lp, assetId: undefined, enabled: false })
-  const off = (lp: LogoPlacement): LogoPlacement => ({ ...lp, assetId: undefined, enabled: false })
   const kits = picks.map(({ kit: i, slot }) => {
     const kit = remapKitAssets(clone(f.kits[i].kit), idMap)
     kit.slot = slot
@@ -250,12 +269,7 @@ export function applyKitlab(project: TeamProject, f: ParsedKitlab, picks: Kitlab
       L.socksBrand = use(L.socksBrand, teamBrand)
       L.sleeveBadges = (L.sleeveBadges ?? []).flatMap((b) => (!b.brand ? [b] : teamBrand ? [{ ...b, assetId: teamBrand.id }] : []))
     }
-    if (!c.sponsors) {
-      L.sponsors = []; L.backSponsors = []; L.shortsSponsors = []; L.socksSponsors = []
-      L.sleeveBadges = (L.sleeveBadges ?? []).filter((b) => b.brand)
-      L.sponsor = off(L.sponsor); L.backSponsor = off(L.backSponsor); L.sleeveBadge = off(L.sleeveBadge)
-      if (L.shortsSponsor) L.shortsSponsor = off(L.shortsSponsor)
-    }
+    if (!c.sponsors) dropSponsors(L)
     return kit
   })
   // only the images the kits still use come into the project
@@ -297,4 +311,4 @@ export async function importKitlabTemplates(f: ParsedKitlab, picks: number[], br
 }
 
 // exposed for scripted verification runs (KC_SCRIPT)
-;(window as unknown as { __kcKitlab: object }).__kcKitlab = { buildKitlab, buildKitlabFrom, importKitlabTemplates, checkKitlab, parseKitlab, applyKitlab, useKitlabUi }
+;(window as unknown as { __kcKitlab: object }).__kcKitlab = { buildKitlab, buildKitlabFrom, teamSource, importKitlabTemplates, checkKitlab, parseKitlab, applyKitlab, useKitlabUi }
