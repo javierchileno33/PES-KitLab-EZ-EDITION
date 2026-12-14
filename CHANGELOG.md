@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.0.23
+- **First release on `PES-KitLab-EZ-EDITION`**: updated README and cover infographic based on the original PES KitLab layout, highlighting the automatic kit creation (*General -> Automatic...* from crest colours or jersey photo), PSD/XCF export-import, embedded TTF/OTF/WOFF fonts, and Football Life / PES 2021 Kitserver utilities.
+
 ## 0.0.22
 - **Kits of clubs with no number font get one.** The game's fake (unlicensed) clubs, e.g. Ceres Negros (id 200, renamed Atletico Colina), have no `_back` / `_leg` / `_name` textures, so a kit saved for them in PES KitLab had no name and no number on the back (and `config.txt` had no `BackNumbersFile` / `LegNumbersFile` / `NameFontFile`). When neither the new kit nor the club's own kits have them, saving now copies a default set from another club of the game (Arsenal first, else the first club that has all three) and writes the three lines. Change it afterwards with the font injector (Numbers tab). Reading a club's own numbers also follows the shared league sets of the game. Not verified in game.
 
