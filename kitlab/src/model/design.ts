@@ -80,6 +80,8 @@ export interface OverlayLayer {
   locked?: boolean // can't be selected / moved / edited until unlocked
   // custom pattern (image layer, fit 'tile'): motif size in `size`, spacing in `gap`; original colours or one colour
   tileTint?: 'original' | 'color'
+  tileMode?: 'both' | 'h' | 'v' // custom pattern: repeated in a mosaic (default), in one row or in one column
+  onCollar?: boolean // torso images / patterns: also on the collar band
   // free drawing (kind 'freeform'): strokes in texture px, flat [x0, y0, x1, y1, …]; `erase` paints the layer away
   strokes?: { pts: number[]; w: number; erase?: boolean }[]
   shine?: number // own shininess (3D preview) where this layer is, 0 … 100
@@ -331,7 +333,7 @@ export interface PartNumSpec { mode: 'same' | 'recolor' | 'font' | 'import' | 'f
 export interface NumbersSpec {
   chest?: PartNumSpec
   leg?: PartNumSpec
-  mode: 'game' | 'recolor' | 'font' | 'import' | 'file' // 'import': a PC font file or a typed-in installed font, drawn keeping the glyph proportions
+  mode: 'game' | 'recolor' | 'font' | 'import' | 'file' | 'default' // 'import': a PC font file or typed-in installed font keeping glyph proportions; 'default' is never saved (see numbersOf)
   backAsset?: string; legAsset?: string; nameAsset?: string // imported FTEX/PNG atlases (mode 'file')
   fontAsset?: string // mode 'import': the font file (TTF/OTF/WOFF) travels inside the project / .kitlab, so it need not be installed
   fileRecolor?: boolean // mode 'file': repaint the chosen set with `fill` (game / other teams' numbers recoloured)
@@ -355,7 +357,22 @@ export interface KitBase {
 
 export interface KitPhoto { front: { asset: string }; back?: { asset: string }; fit: { width: number; height: number; dx: number; dy: number } }
 
+export type FlagShape = 'rect' | 'square' | 'tri1' | 'tri2'
+/** What only a corner flag has; a kit with it is drawn as a flag (the whole texture is one panel). */
+export interface FlagLook {
+  shape: FlagShape
+  /** the club's or competition's emblem: `size` in % of the cloth's height */
+  crest: { on: boolean; assetId?: string; size: number; dx: number; dy: number; rotation: number; line?: number; lineColor?: string }
+  /** the part of the cloth around the pole: '' = as the flag */
+  sleeve: string
+  stitch: { on: boolean; color: string; scale?: number; opacity?: number }
+  fabric?: TextureSpec | null
+  /** strength of the cloth creases (the Ceará flag of the pack), 0..100 */
+  folds: number
+}
+
 export interface KitDesign {
+  flag?: FlagLook
   slot: string
   /** the photos the auto kit maker painted the shirt from, and how it placed them: so it can be adjusted again */
   photo?: KitPhoto
@@ -727,11 +744,12 @@ export const SLOT_LABEL: Record<string, string> = {
   ...Object.fromEntries(GK_SLOTS.map((s) => [s, 'GR ' + s.slice(1)]))
 }
 // versions of a kit (p1x1 = second version of p1, p1x2 = third…): "Principal V2", "Principal V3"…
+for (const b of ALL_SLOTS) SLOT_LABEL[`${b}-alt`] = `${SLOT_LABEL[b]} Alt`
 for (const b of ALL_SLOTS) for (let x = 1; x <= 9; x++) SLOT_LABEL[`${b}x${x}`] = `${SLOT_LABEL[b]} V${x + 1}`
 /** "p1x2" → 2 (the kit is version 3 of p1); 0 for a main kit */
-export const slotVersion = (slot: string): number => Number(slot.match(/x(\d+)$/)?.[1] ?? 0)
+export const slotVersion = (slot: string): number => (slot.endsWith('-alt') ? 10 : Number(slot.match(/x(\d+)$/)?.[1] ?? 0))
 /** "p1x2" → "p1" */
-export const slotBase = (slot: string): string => slot.replace(/x\d+$/, '')
+export const slotBase = (slot: string): string => slot.replace(/(x\d+|-alt)$/, '')
 /** Name of a kit slot: "Principal", "Alternativo"… for teams, "Kit 1", "Kit 2"… for referee sets. */
 export const slotLabel = (teamId: number, slot: string): string => (isRefereeId(teamId) ? 'Kit ' + slot.slice(1) : SLOT_LABEL[slot] ?? slot)
 
@@ -739,7 +757,7 @@ export const slotLabel = (teamId: number, slot: string): string => (isRefereeId(
 export const uid = (): string => Math.random().toString(36).slice(2, 10)
 
 /** p1, p1x1, p1x2, p2 … p12, then g1, g1x1 … g4 (numeric order) */
-const slotKey = (s: string): [number, number, number] => { const m = s.match(/^([pg])(\d+)(?:x(\d+))?$/); return m ? [m[1] === 'g' ? 1 : 0, Number(m[2]), Number(m[3] ?? 0)] : [2, 0, 0] }
+const slotKey = (s: string): [number, number, number] => { const m = s.match(/^([pg])(\d+)(?:x(\d+)|(-alt))?$/); return m ? [m[1] === 'g' ? 1 : 0, Number(m[2]), m[4] ? 10 : Number(m[3] ?? 0)] : [2, 0, 0] }
 export const slotOrder = (a: string, b: string): number => { const x = slotKey(a), y = slotKey(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] }
 
 /**
@@ -784,6 +802,9 @@ export function copyNumbers(to: NumbersSpec, from: NumbersSpec, withColors: bool
   const part = (t: PartNumSpec | undefined, x: PartNumSpec | undefined): PartNumSpec | undefined => (x && t ? { ...x, fill: t.fill, outline: t.outline } : x)
   return { ...s, fill: to.fill, outline: to.outline, chest: part(to.chest, s.chest), leg: part(to.leg, s.leg) }
 }
+
+/** A kit made in the app (not on top of a game texture) has no game numbers to keep: it uses the app's default ones. */
+export const numbersOf = (k: KitDesign): NumbersSpec => (k.base.kind === 'template' && k.numbers.mode === 'game' ? { ...k.numbers, mode: 'default' } : k.numbers)
 
 // ---------------------------------------------------------------- assets used by a kit (templates, .kitlab files)
 const ASSET_KEYS = ['assetId', 'imageAssetId', 'backAsset', 'legAsset', 'nameAsset', 'fontAsset', 'asset']

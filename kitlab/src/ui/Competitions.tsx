@@ -7,7 +7,10 @@ import { Section } from './common'
 import { askConfirm } from './dialogs'
 import { ImagePick, PickModal, Prev, mem, forgetPreviews } from './comp/shared'
 import { TeamPanel } from './comp/TeamPanel'
+import { BallViewer } from './comp/BallViewer'
+import { Icon } from './icons'
 import { AbChoice } from './ab/AbChoice'
+import { CfChoice } from './cf/CfChoice'
 
 const INTL = ['Competições internacionais (seleções)', 'Competições internacionais (clubes)']
 const OTHER = 'Outras competições'
@@ -22,6 +25,7 @@ export function Competitions(): JSX.Element {
   const [q, setQ] = useState('')
   const [ver, setVer] = useState(0)
   const [pickBall, setPickBall] = useState(false)
+  const [ball3d, setBall3d] = useState('')
   const [pickSb, setPickSb] = useState(false)
   const [team, setTeam0] = useState<number | null>(mem.team)
   const setTeam = (v: number | null): void => { mem.team = v; setTeam0(v) }
@@ -87,7 +91,7 @@ export function Competitions(): JSX.Element {
       </aside>
       <section className="team-list">
         <div className="toolbar">
-          <b>{cur?.name ?? 'Competições'}</b>{cur && <span className="muted small">ID {cur.id}</span>}
+          <b>{cur?.name ?? 'Competições & Clubes'}</b>{cur && <span className="muted small">ID {cur.id}{sider && ` · ID Sider ${cur.siderIds.slice(0, 4).join(', ')}${cur.siderIds.length > 4 ? ` +${cur.siderIds.length - 4}` : ''}`}</span>}
           <div className="grow" />
           {cat.state.pending && <span className="pending">● alterações por importar</span>}
           <button className={'btn small' + (cat.state.pending ? ' primary' : '')} disabled={busy || !cat.state.pending} title="Escreve no jogo as alterações de competições, equipas e estádios" onClick={() => run(async () => { await window.kc.compApply(); await refreshTeams() }, 'Competições importadas para o jogo')}>Importar para o jogo</button>
@@ -99,38 +103,43 @@ export function Competitions(): JSX.Element {
           <div className="comp-body">
             <div className="comp-top five">
               {cur.id !== 65535 && (
-                <Section title="Logo da competição">
+                <Section fixed title="Logo da competição">
                   <ImagePick kind="logo" id={String(cur.id)} ver={ver} has={!!a.logo} label="Escolher logo…" onPick={(p) => set({ logoPath: p }, 'Logo aplicado')} onClear={() => set({ logoPath: null })} />
                 </Section>
               )}
               {sider && cur.id !== 65535 && (
-                <Section title="Badge de manga">
+                <Section fixed title="Badge de manga">
                   <ImagePick kind="badge" id={String(cur.id)} ver={ver} has={!!a.badge} label="Escolher badge…" onPick={(p) => set({ badgePath: p }, 'Badge aplicado')} onClear={() => set({ badgePath: null })} />
                 </Section>
               )}
               {sider && (
-                <Section title="Bola">
+                <Section fixed title="Bola">
                   {has('omb/map_competitions.txt') ? (
                     <div className="comp-img-row">
                       {a.ball?.folder || cur.now[2] ? <Prev kind="ball" id={a.ball?.folder || cur.now[2]} size={88} /> : null}
                       <div className="comp-img-btns">
                         <b>{a.ball ? a.ball.name : 'Original do jogo'}</b>
                         <span className="muted small">No jogo: {ballName(cur.now[2]) || '—'}</span>
-                        <div><button className="btn small" onClick={() => setPickBall(true)}>Escolher bola…</button> {a.ball && <button className="btn small ghost" onClick={() => set({ ball: null })}>Repor</button>}</div>
+                        <div><button className="btn small" onClick={() => setPickBall(true)}>Escolher bola…</button> {(a.ball?.folder || cur.now[2]) && <button className="btn small" title="Ver em 3D" aria-label="Ver em 3D" onClick={() => setBall3d(a.ball?.folder || cur.now[2])}><Icon name="spin" size={13} /> 3D</button>} {a.ball && <button className="btn small ghost" onClick={() => set({ ball: null })}>Repor</button>}</div>
                       </div>
                     </div>
                   ) : <div className="muted small">Servidor de bolas do Sider não encontrado.</div>}
                 </Section>
               )}
+              {sider && cur.id !== 65535 && (
+                <Section fixed title="Bandeira de Canto">
+                  <CfChoice comp={cur} comps={cat.comps} ver={ver} />
+                </Section>
+              )}
               {cur.id !== 65535 && (
-                <Section title="Adboard Genérico">
+                <Section fixed title="Adboard Genérico">
                   <AbChoice kind="comp" id={cur.id} comps={cat.comps} ver={ver} />
                 </Section>
               )}
               {sider && (
-                <Section title="Scoreboard">
+                <Section fixed title="Scoreboard">
                   {has('scoreboards/map_competitions.txt') ? (
-                    <div className="comp-img-row">
+                    <div className="comp-img-row comp-sb">
                       {sbOf(a.scoreboard || cur.now[1])?.preview ? <Prev kind="scoreboard" id={a.scoreboard || cur.now[1]} size={88} /> : null}
                       <div className="comp-img-btns">
                         <b>{a.scoreboard ? sbName(a.scoreboard) : 'Original do jogo'}</b>
@@ -170,6 +179,7 @@ export function Competitions(): JSX.Element {
         <PickModal wide title="Escolher scoreboard" items={cat.scoreboards.map((s) => ({ key: s.folder, label: s.name, sub: s.folder, group: s.group, node: s.preview ? <Prev kind="scoreboard" id={s.folder} size={72} /> : undefined }))}
           onClose={() => setPickSb(false)} onPick={(k) => { setPickSb(false); void set({ scoreboard: k }, 'Scoreboard aplicado') }} />
       )}
+      {ball3d && <BallViewer folder={ball3d} title={ballName(ball3d)} onClose={() => setBall3d('')} />}
       {pickBall && (
         <PickModal title="Escolher bola" items={cat.balls.map((b) => ({ key: b.folder, label: b.name, sub: b.folder + ' · ID ' + b.id, group: b.group, node: b.preview ? <Prev kind="ball" id={b.folder} size={84} /> : <div className="comp-prev" style={{ width: 84, height: 84 }} /> }))}
           onClose={() => setPickBall(false)} onPick={(k) => { const b = cat.balls.find((x) => x.folder === k)!; setPickBall(false); const bp: BallPick = { id: b.id, name: b.name, folder: b.folder }; void set({ ball: bp }, 'Bola aplicada') }} />

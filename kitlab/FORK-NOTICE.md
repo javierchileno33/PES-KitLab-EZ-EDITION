@@ -1,7 +1,7 @@
 # PES KitLab, Kit Generator edition
 
 This folder is a copy of **PES KitLab** by bacoinz (https://github.com/bacoinz/PES-KitLab), taken from commit
-`aa3a05ada93dbb8f28c6cb633f885baa82a69b5e` (v0.6.165) of the upstream repository, used under the
+`7bf4dbb63bbfe9a37d76a2d9f6ffcbf40bdabb17` (v0.7.10) of the upstream repository, used under the
 [PolyForm Noncommercial License 1.0.0](LICENSE.md) (kept here unchanged).
 
 Required Notice: Copyright 2026 bacoinz (https://github.com/bacoinz/PES-KitLab)
@@ -14,7 +14,7 @@ Only these things differ from upstream:
 
 - English is the default interface language (`src/i18n.ts`, `src-tauri/src/lib.rs`, `src/ui/Settings.tsx`).
   The language selector is untouched: Portuguese, English, Spanish, French, German and Italian.
-- The automatic "check for a new version" is off by default, because it looks at the upstream repository.
+- The automatic "check for a new version" is off by default, because it looks at the upstream repository, and the error-report modal opens issues on `javierchileno33/PES-KitLab-EZ-EDITION` instead of upstream.
 - The window title says "Kit Generator edition".
 - Clubs added by Misc. Editor / MEGA EDITOR (kit folders `FLOTPE\\<id>_<name>`, `PES21EditorAIo\\...`) were listed under a league called "FLOTPE";
   they are now filed under the country of their `Team.bin` row (`src-tauri/src/game/teams.rs`).

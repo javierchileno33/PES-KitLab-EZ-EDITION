@@ -8,6 +8,7 @@ mod ffmpeg;
 pub mod comps;
 pub mod sb;
 pub mod adboard;
+pub mod cornerflag;
 
 use game::fmdl::{parse_fmdl, MeshData};
 use game::index::GameIndex;
@@ -66,8 +67,7 @@ fn load_settings(dir: &Path) -> Value {
     let o = s.as_object_mut().unwrap();
     o.entry("logoFolders").or_insert(json!([]));
     o.entry("defaultFormat").or_insert(json!("DXT5"));
-    o.entry("lang").or_insert(json!("pt"));
-    o.entry("autoUpdateCheck").or_insert(json!(true));
+    o.entry("autoUpdateCheck").or_insert(json!(false)); // upstream update check is off by default in EZ Edition
     if o["logoFolders"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
         let mut f = vec![];
         for p in ["C:/AI Projects/FLLeagueMOD/LOGOS", "C:/AI Projects/FLLeagueMOD/MARCAS"] { if Path::new(p).exists() { f.push(json!(p)); } }
@@ -368,6 +368,17 @@ async fn open_game(app: AppHandle, root: String) -> R<GameStatus> {
     }).await
 }
 
+/// Referee folders of the game with their kit count, and the folder the user gave each competition.
+#[tauri::command]
+async fn referee_folders(app: AppHandle) -> R<(Vec<(String, u32)>, std::collections::BTreeMap<String, String>)> {
+    blocking(move || { let st = app.state::<AppState>(); let store = st.store().map_err(e2s)?; Ok((store.referee_folders(), store.referee_assign())) }).await
+}
+
+#[tauri::command]
+async fn set_referee_assign(app: AppHandle, code: String, folder: Option<String>) -> R<()> {
+    blocking(move || { let st = app.state::<AppState>(); st.store().map_err(e2s)?.set_referee_assign(&code, folder.as_deref()).map_err(e2s) }).await
+}
+
 #[tauri::command]
 async fn list_teams(app: AppHandle) -> R<Vec<TeamInfo>> {
     blocking(move || {
@@ -418,7 +429,10 @@ fn thumb_stamp(st: State<AppState>, team_id: u32, slot: String) -> String {
     let s = st.teams.lock().unwrap().iter().find(|t| t.id == team_id).and_then(|t| t.slots.iter().find(|x| x.slot == slot)).cloned();
     if let Some(s) = s.filter(|s| s.source == "kitserver") {
         if let Some(m) = s.file.as_ref().and_then(|f| fs::metadata(f).ok()) {
-            return format!("k{}:{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0));
+            // the path too: two worlds give a team id different files that can share size and date (same mod, same size)
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(s.file.as_deref().unwrap_or(""), &mut h);
+            return format!("k{:x}:{}:{}", std::hash::Hasher::finish(&h), m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0));
         }
     }
     match st.gi() { Ok(gi) => gi.read().unwrap().origin_stamp(&format!("{KIT_TEX_DIR}{}.ftex", kit_tex_name(team_id, &slot))), Err(_) => String::new() }
@@ -1159,6 +1173,42 @@ async fn ab_export_video(app: AppHandle, name: String, dest: String) -> R<()> {
 }
 
 #[tauri::command]
+async fn cf_list(app: AppHandle) -> R<cornerflag::CfList> {
+    blocking(move || app.state::<AppState>().store()?.cf_list().map_err(e2s)).await
+}
+#[tauri::command]
+async fn cf_atlas(app: AppHandle, source: String, id: String, target: String) -> R<String> {
+    blocking(move || app.state::<AppState>().store()?.cf_atlas(&source, &id, &target).map_err(e2s)).await
+}
+#[tauri::command]
+async fn cf_cloth(app: AppHandle, target: String, shape: String) -> R<[u32; 4]> {
+    blocking(move || Ok(app.state::<AppState>().store()?.cf_cloth(&target, &shape))).await
+}
+#[tauri::command]
+async fn cf_load(app: AppHandle, name: String) -> R<Option<Value>> {
+    blocking(move || Ok(app.state::<AppState>().store()?.cf_load(&name))).await
+}
+#[tauri::command]
+async fn cf_save(app: AppHandle, design: Value, atlases: BTreeMap<String, String>) -> R<()> {
+    blocking(move || {
+        let pngs = atlases.into_iter().map(|(t, s)| Some((t, kitlab::b64_decode(s.split(',').next_back().unwrap_or(""))?))).collect::<Option<Vec<_>>>().ok_or("imagem inválida")?;
+        app.state::<AppState>().store()?.cf_save(&design, &pngs).map_err(e2s)
+    }).await
+}
+#[tauri::command]
+async fn cf_assigned(app: AppHandle) -> R<Value> {
+    blocking(move || Ok(app.state::<AppState>().store()?.cf_assigned())).await
+}
+#[tauri::command]
+async fn cf_assign(app: AppHandle, kind: String, key: String, value: Value) -> R<()> {
+    blocking(move || app.state::<AppState>().store()?.cf_assign(&kind, &key, value).map_err(e2s)).await
+}
+#[tauri::command]
+async fn cf_delete(app: AppHandle, name: String) -> R<()> {
+    blocking(move || app.state::<AppState>().store()?.cf_delete(&name).map_err(e2s)).await
+}
+
+#[tauri::command]
 async fn comp_list(app: AppHandle) -> R<comps::Catalog> {
     blocking(move || {
         let st = app.state::<AppState>();
@@ -1170,6 +1220,10 @@ async fn comp_list(app: AppHandle) -> R<comps::Catalog> {
 #[tauri::command]
 async fn comp_preview(app: AppHandle, kind: String, key: String) -> R<Option<String>> {
     blocking(move || app.state::<AppState>().store()?.comp_preview(&kind, &key).map_err(e2s)).await
+}
+#[tauri::command]
+async fn ball_model(app: AppHandle, folder: String) -> R<comps::BallModel> {
+    blocking(move || app.state::<AppState>().store()?.ball_model(&folder).map_err(e2s)).await
 }
 #[tauri::command]
 async fn comp_set(app: AppHandle, id: u32, patch: Value) -> R<comps::CompState> {
@@ -1257,6 +1311,57 @@ async fn backup_original_zip(app: AppHandle, team_id: u32) -> R<Option<String>> 
 fn open_path(p: String) -> R<String> {
     std::process::Command::new("explorer").arg(&p).spawn().map_err(e2s)?;
     Ok(String::new())
+}
+
+// ---------------------------------------------------------------- error reports
+fn crash_dir(st: &AppState) -> PathBuf { let d = st.data_dir.join("crash"); let _ = fs::create_dir_all(&d); d }
+
+/// One line for the log of this session (errors the user saw, in the order they happened): it ends up in the report.
+#[tauri::command]
+fn log_error(st: State<AppState>, line: String) -> R<()> {
+    use std::io::Write;
+    let p = crash_dir(&st).join("session.log");
+    if fs::metadata(&p).map(|m| m.len() > 200_000).unwrap_or(false) { let _ = fs::remove_file(&p); }
+    let mut f = fs::OpenOptions::new().create(true).append(true).open(p).map_err(e2s)?;
+    writeln!(f, "{} {}", chrono::Utc::now().format("%H:%M:%S"), line.replace('\n', " | ")).map_err(e2s)
+}
+
+/// The report left by a crash or by an unexpected close of the last run (once).
+#[tauri::command]
+fn take_pending_report(st: State<AppState>) -> Option<String> {
+    let p = crash_dir(&st).join("pending.txt");
+    let t = fs::read_to_string(&p).ok()?;
+    let _ = fs::remove_file(&p);
+    Some(t)
+}
+
+#[tauri::command]
+fn save_report(st: State<AppState>, text: String) -> R<String> {
+    let p = crash_dir(&st).join(format!("report-{}.txt", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
+    fs::write(&p, text).map_err(e2s)?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+/// Called once at start: an unclean exit of the last run (lock still there) leaves a pending report, and the panic hook
+/// writes one with the panic itself. The lock goes away on a normal exit.
+fn init_crash_reports(dir: &Path) {
+    let cd = dir.join("crash");
+    let _ = fs::create_dir_all(&cd);
+    let (lock, log, pending) = (cd.join("running.lock"), cd.join("session.log"), cd.join("pending.txt"));
+    let tail = |p: &Path| { let t = fs::read_to_string(p).unwrap_or_default(); let n = t.len().saturating_sub(6000); t.get(n..).unwrap_or("").to_string() };
+    let head = format!("PES KitLab {} · Windows", env!("CARGO_PKG_VERSION"));
+    if lock.exists() && !pending.exists() {
+        let _ = fs::write(&pending, format!("{head}\nThe app closed unexpectedly (frozen or killed, no error recorded).\n\nLast session log:\n{}", tail(&log)));
+    }
+    let _ = fs::write(&log, "");
+    let _ = fs::write(&lock, chrono::Utc::now().to_rfc3339());
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let at = chrono::Utc::now().to_rfc3339();
+        let bt = std::backtrace::Backtrace::force_capture();
+        let _ = fs::write(&pending, format!("{head}\nCrash (panic) at {at}\n{info}\n\nBacktrace:\n{bt}\n\nLast session log:\n{}", tail(&log)));
+        prev(info);
+    }));
 }
 
 // ---------------------------------------------------------------- drafts
@@ -1485,6 +1590,7 @@ pub fn run() {
     let settings = load_settings(&dir);
     let _ = fs::write(dir.join("settings.json"), serde_json::to_vec_pretty(&settings).unwrap());
     let _ = b64; // used by store
+    init_crash_reports(&dir);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { data_dir: dir, settings: Mutex::new(settings), gi: Mutex::new(None), teams: Mutex::new(vec![]) })
@@ -1492,16 +1598,23 @@ pub fn run() {
             get_settings, get_version, check_update, install_update, save_settings, pick_folder, export_kitserver, pick_files, save_file, open_game, list_teams, read_kit_texture, thumb_stamp, thumb_get, thumb_put,
             read_emblem, read_model, list_collars, list_number_sets, list_number_groups, read_file, list_fonts, user_font_files, decode_image_file, fetch_url, list_library, list_textures, export_team,
             restore_original, list_snapshots, save_snapshot, rename_snapshot, delete_snapshot, activate_snapshot, load_snapshot_project,
-            export_snapshot_zip, list_stored_teams, read_stored_kit, remap_teams, list_map_lines, list_kit_folders, read_comp_badge, team_badge, list_badge_comps, read_referee_folder, list_comp_groups, check_kits, read_folder_kit, map_folders, backup_original_zip, open_path, save_draft, load_draft, delete_draft, list_drafts, launch_game, save_user_template, export_kitlab, save_psd, read_psd_flat, read_xcf_flat, read_kitlab, read_kitlab_bytes, analyze_texture, vectorize_mask, list_user_templates, delete_user_template, save_user_layers, list_user_layers, delete_user_layers, list_template_images, rename_template_image, delete_template_image, template_dir_path, screen_pixel, licence_hint,
-            comp_list, comp_preview, comp_set, comp_team_stadium, comp_team_set, comp_reset_all, comp_pending, comp_apply, comp_export, comp_import,
+            export_snapshot_zip, list_stored_teams, read_stored_kit, remap_teams, list_map_lines, list_kit_folders, read_comp_badge, team_badge, list_badge_comps, read_referee_folder, list_comp_groups, referee_folders, set_referee_assign, check_kits, read_folder_kit, map_folders, backup_original_zip, open_path, save_draft, load_draft, delete_draft, list_drafts, launch_game, save_user_template, export_kitlab, save_psd, read_psd_flat, read_xcf_flat, read_kitlab, read_kitlab_bytes, analyze_texture, vectorize_mask, list_user_templates, delete_user_template, save_user_layers, list_user_layers, delete_user_layers, list_template_images, rename_template_image, delete_template_image, template_dir_path, screen_pixel, licence_hint,
+            comp_list, comp_preview, ball_model, comp_set, comp_team_stadium, comp_team_set, comp_reset_all, comp_pending, comp_apply, comp_export, comp_import,
             sb_files, sb_inspect, sb_texture, sb_make_copy, sb_import, sb_variants, sb_team_colors, sb_add_variant_file, sb_replace_texture, sb_export_texture, sb_plate_colors, sb_recolor, sb_set_uv, sb_set_shape, sb_scene, sb_anim, sb_export_images, sb_pieces, sb_export_psd, sb_import_images, sb_swap_images, sb_image_usage,
+            cf_list, cf_atlas, cf_cloth, cf_load, cf_save, cf_delete, cf_assigned, cf_assign,
             ab_list, ab_layout, ab_carpets, ab_player, ab_preview, ab_load, ab_save, ab_delete, ab_export_video, ab_assigned, ab_assign, ffmpeg_info, ffmpeg_install, ffmpeg_remove,
-            script_result
+            script_result, log_error, take_pending_report, save_report
         ])
         .setup(|app| {
             if let Ok(f) = std::env::var("KC_SCRIPT") { run_script(app.handle().clone(), f); }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running PES Kit Creator");
+        .build(tauri::generate_context!())
+        .expect("error while building PES Kit Creator")
+        .run(|app, ev| {
+            if let tauri::RunEvent::Exit = ev {
+                use tauri::Manager;
+                let _ = fs::remove_file(app.state::<AppState>().data_dir.join("crash").join("running.lock"));
+            }
+        });
 }

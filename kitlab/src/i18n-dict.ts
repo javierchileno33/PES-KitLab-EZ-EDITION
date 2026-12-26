@@ -59,6 +59,11 @@ export const DICT: Record<string, [string, string]> = {
   'Guarda um PNG desta vista para editar no Photoshop': ['Saves a PNG of this view to edit in Photoshop', 'Guarda un PNG de esta vista para editarlo en Photoshop'],
   'Traz de volta o PNG editado, no mesmo formato': ['Brings the edited PNG back, in the same layout', 'Trae de vuelta el PNG editado, en el mismo formato'],
   'Editado por fora': ['Edited outside', 'Editado por fuera'],
+  // ---- referee folders
+  'Kits do jogo': ['Game kits', 'Kits del juego'],
+  'Pasta de kits': ['Kits folder', 'Carpeta de kits'],
+  'Automática (pelo nome e pelos ids)': ['Automatic (by name and ids)', 'Automática (por nombre e ids)'],
+  'A pasta de kits de árbitro do jogo de onde vêm os kits desta competição. Em automático a app procura pelo nome da pasta e pelos ids do map_competitions. Se mudares, volta a abrir esta equipa para ver os kits.': ['The game\'s referee kits folder these kits come from. In automatic the app looks at the folder name and the ids in map_competitions. If you change it, open this team again to see the kits.', 'La carpeta de kits de árbitro del juego de la que vienen los kits de esta competición. En automático la app busca por el nombre de la carpeta y por los ids de map_competitions. Si la cambias, vuelve a abrir este equipo para ver los kits.'],
   // ---- navigation / app
   'Equipas': ['Teams', 'Equipos'],
   // ---- world mismatch
@@ -76,6 +81,8 @@ export const DICT: Record<string, [string, string]> = {
   'A mover': ['Moving', 'Moviendo'],
   'Mundo do jogo': ['Game world', 'Mundo del juego'],
   'Verificar IDs das equipas': ['Check team IDs', 'Comprobar ID de los equipos'],
+  'Pré-load das thumbnails': ['Preload thumbnails', 'Precarga de miniaturas'],
+  'Desenha e guarda as thumbnails dos kits do país escolhido': ['Draws and caches the kit thumbnails of the chosen country', 'Dibuja y guarda las miniaturas de los kits del país elegido'],
   'Os kits guardados estão todos nas equipas certas': ['All stored kits are on the right teams', 'Todos los kits guardados están en los equipos correctos'],
   'Editor': ['Editor', 'Editor'],
   'Gerador em massa': ['Bulk generator', 'Generador masivo'],
@@ -142,6 +149,8 @@ export const DICT: Record<string, [string, string]> = {
   '(caixas de seleção) ou importa um CSV.': ['tab (checkboxes) or import a CSV.', '(casillas) o importa un CSV.'],
   'Para todas as equipas': ['For every team', 'Para todos los equipos'],
   'Kits a gerar': ['Kits to generate', 'Equipaciones a generar'],
+  '5ª Divisão': ['5th division', '5ª división'],
+  '6ª Divisão': ['6th division', '6ª división'],
   'Principal': ['Home', 'Local'],
   'Alternativo': ['Away', 'Visitante'],
   'Terceiro': ['Third', 'Tercera'],
@@ -401,7 +410,9 @@ export const DICT: Record<string, [string, string]> = {
   'Gráficos': ['Graphics', 'Gráficos'],
   'Padrões': ['Patterns', 'Patrones'],
   'Padrão personalizado': ['Custom pattern', 'Patrón personalizado'],
-  'Padrão (repetir em mosaico)': ['Pattern (tile)', 'Patrón (repetir en mosaico)'],
+  'Padrão - Mosaico': ['Pattern - Tile', 'Patrón - Mosaico'],
+  'Repetir horizontalmente': ['Repeat horizontally', 'Repetir horizontalmente'],
+  'Repetir verticalmente': ['Repeat vertically', 'Repetir verticalmente'],
   'Caneta': ['Pen', 'Pluma'],
   'Imagem': ['Image', 'Imagen'],
   'Texto': ['Text', 'Texto'],
@@ -1682,6 +1693,123 @@ export const DICT: Record<string, [string, string]> = {
   'X (à volta do braço)': ['X (round the arm)', 'X (alrededor del brazo)'],
   'Y (ao longo do braço)': ['Y (along the arm)', 'Y (a lo largo del brazo)'],
   'Competições': ['Competitions', 'Competiciones'],
+  'Ver em 3D': ['View in 3D', 'Ver en 3D'],
+  'Bola em 3D': ['Ball in 3D', 'Balón en 3D'],
+  'A ler a bola…': ['Reading the ball…', 'Leyendo el balón…'],
+  'Arrasta para rodar. Atira a bola para a pôr a girar.': ['Drag to turn. Flick the ball to set it spinning.', 'Arrastra para girar. Lanza el balón para que siga girando.'],
+  // ---- corner flags
+  'Há alterações por guardar nesta bandeira. Fechar na mesma e perdê-las?': ['This flag has unsaved changes. Close anyway and lose them?', 'Este banderín tiene cambios sin guardar. ¿Cerrar de todos modos y perderlos?'],
+  'Bandeiras de Canto': ['Corner Flags', 'Banderines'],
+  'As minhas bandeiras': ['My flags', 'Mis banderines'],
+  'Pesquisar bandeira': ['Search flag', 'Buscar banderín'],
+  '＋ Nova bandeira': ['＋ New flag', '＋ Nuevo banderín'],
+  'Nova bandeira': ['New flag', 'Nuevo banderín'],
+  'A ler bandeiras': ['Reading flags', 'Leyendo banderines'],
+  'Apagar bandeira': ['Delete flag', 'Borrar banderín'],
+  'Apagar esta bandeira? É apagada a textura e as regras dos jogos. Esta ação é irremediável.': ['Delete this flag? Its texture and match rules are deleted. This cannot be undone.', '¿Borrar este banderín? Se borran su textura y sus reglas de partidos. No se puede deshacer.'],
+  'Para': ['For', 'Para'],
+  'A ondular': ['Waving', 'Ondeando'],
+  'Plana': ['Flat', 'Plana'],
+  'Voltar às bandeiras': ['Back to the flags', 'Volver a los banderines'],
+  'Bandeira guardada no jogo': ['Flag saved into the game', 'Banderín guardado en el juego'],
+  'Poste': ['Pole', 'Poste'],
+  'Cor do poste': ['Pole colour', 'Color del poste'],
+  'Cor da tampa': ['Cap colour', 'Color de la tapa'],
+  'Repor cores originais': ['Restore original colours', 'Restaurar colores originales'],
+  'Juntar competição': ['Add competition', 'Añadir competición'],
+  'Clube': ['Club', 'Club'],
+  'Juntar': ['Add', 'Añadir'],
+  'Tirar': ['Remove', 'Quitar'],
+  'Espelhar pano': ['Mirror the cloth', 'Reflejar la tela'],
+  'As duas faces do pano mostram a mesma textura, uma ao contrário; liga se no jogo se vir virada do lado que queres': ['Both faces of the cloth show the same texture, one reversed; turn on if the side you care about shows reversed in game', 'Las dos caras de la tela muestran la misma textura, una al revés; actívalo si en el juego el lado que te importa sale invertido'],
+  'Riscas de bandeira': ['Flag stripes', 'Rayas de banderín'],
+  'Número de riscas': ['Number of stripes', 'Número de rayas'],
+  'Direção': ['Direction', 'Dirección'],
+  'Horizontais': ['Horizontal', 'Horizontales'],
+  'Verticais': ['Vertical', 'Verticales'],
+  'Retangular': ['Rectangular', 'Rectangular'],
+  'Quadrada': ['Square', 'Cuadrada'],
+  'Triangular 1 (comprida)': ['Triangular 1 (long)', 'Triangular 1 (larga)'],
+  'Triangular 2 (curta)': ['Triangular 2 (short)', 'Triangular 2 (corta)'],
+  'Feitio': ['Shape', 'Forma'],
+  'Parte do poste': ['Pole sleeve', 'Parte del poste'],
+  'Igual à bandeira': ['Same as the flag', 'Igual que el banderín'],
+  'Outra cor': ['Another colour', 'Otro color'],
+  'Costura à volta': ['Stitching around', 'Costura alrededor'],
+  'Cor da costura': ['Stitching colour', 'Color de la costura'],
+  'Textura (dobras)': ['Texture (creases)', 'Textura (pliegues)'],
+  '＋ Juntar competição': ['＋ Add competition', '＋ Añadir competición'],
+  'Só aparece nas competições escolhidas.': ['Only shows in the chosen competitions.', 'Solo aparece en las competiciones elegidas.'],
+  'Sem competições escolhidas: aparece em todas.': ['No competitions chosen: shows in all of them.', 'Sin competiciones elegidas: aparece en todas.'],
+  'Aparece nos jogos em casa deste clube, em qualquer estádio.': ['Shows in this club\'s home matches, in any stadium.', 'Aparece en los partidos en casa de este club, en cualquier estadio.'],
+  'Aparece nos jogos desta competição, em qualquer estádio, quando o clube da casa não tem bandeira própria.': ['Shows in this competition\'s matches, in any stadium, when the home club has no flag of its own.', 'Aparece en los partidos de esta competición, en cualquier estadio, cuando el club local no tiene banderín propio.'],
+  'Aparece em todos os jogos sem outra bandeira.': ['Shows in every match with no other flag.', 'Aparece en todos los partidos sin otro banderín.'],
+  'Esta bandeira não tem clube nem competição.': ['This flag has no club or competition.', 'Este banderín no tiene club ni competición.'],
+  'Todos os jogos': ['All matches', 'Todos los partidos'],
+  'Nova': ['New', 'Nuevo'],
+  '+ bandeira': ['+ flag', '+ banderín'],
+  'Nova bandeira para este clube ou competição': ['New flag for this club or competition', 'Nuevo banderín para este club o competición'],
+  'Há alterações por guardar nesta bandeira. Mudar na mesma e perdê-las?': ['This flag has unsaved changes. Switch anyway and lose them?', 'Este banderín tiene cambios sin guardar. ¿Cambiar de todos modos y perderlos?'],
+  'Mudar': ['Switch', 'Cambiar'],
+  'O jogo não tem emblema para este clube ou competição.': ['The game has no emblem for this club or competition.', 'El juego no tiene escudo para este club o competición.'],
+  'Tamanho da risca 1': ['Size of stripe 1', 'Tamaño de la raya 1'],
+  'Tamanho da risca 2': ['Size of stripe 2', 'Tamaño de la raya 2'],
+  'Tamanho da risca 3': ['Size of stripe 3', 'Tamaño de la raya 3'],
+  'Tamanho da risca 4': ['Size of stripe 4', 'Tamaño de la raya 4'],
+  'Tamanho da risca 5': ['Size of stripe 5', 'Tamaño de la raya 5'],
+  'Tamanho da risca 6': ['Size of stripe 6', 'Tamaño de la raya 6'],
+  'Tamanho da risca 7': ['Size of stripe 7', 'Tamaño de la raya 7'],
+  'Tamanho da risca 8': ['Size of stripe 8', 'Tamaño de la raya 8'],
+  'Tamanho da risca 9': ['Size of stripe 9', 'Tamaño de la raya 9'],
+  'Tamanho da risca 10': ['Size of stripe 10', 'Tamaño de la raya 10'],
+  'Tamanho da risca 11': ['Size of stripe 11', 'Tamaño de la raya 11'],
+  'Tamanho da risca 12': ['Size of stripe 12', 'Tamaño de la raya 12'],
+  // ---- navigation / app
+  // ---- world mismatch
+  // ---- teams
+  // ---- bulk
+  // ---- library
+  // ---- settings
+  // ---- snapshots / versions
+  // ---- editor: top / general
+  // ---- editor: camera / view
+  // ---- 2D view tools
+  // ---- layers
+  // ---- layer fields
+  // ---- text layer
+  // ---- logos tab
+  // ---- numbers tab
+  // ---- colour picker
+  // ---- vector editor
+  // ---- designs (designs.ts) and params
+  // ---- patterns.ts / templates.ts / compose.ts names
+  // ---- fabric.ts
+  // ---- misc fragments
+  // ---- countries (game data in Portuguese)
+  // ---- 0.2.37
+  // ---- revamp
+  // ---- revamp
+  // ---- revamp
+  // ---- revamp
+  // ---- revamp
+  // ---- revamp
+  // ---- revamp
+  // ---- revamp
+  // ---- revamp
+  'Outros clubes': ['Other clubs', 'Otros clubes'],
+  'Bandeira de Canto': ['Corner Flag', 'Banderín de córner'],
+  'Escolher bandeira…': ['Choose flag…', 'Elegir banderín…'],
+  'Escolher bandeira': ['Choose flag', 'Elegir banderín'],
+  'Usar bandeira desta competição': ["Use this competition's flag", 'Usar el banderín de esta competición'],
+  'Usar a bandeira do clube': ["Use the club's flag", 'Usar el banderín del club'],
+  'Esta competição não tem bandeira: escolhe uma primeiro': ['This competition has no flag: choose one first', 'Esta competición no tiene banderín: elige uno primero'],
+  'Bandeira aplicada. Reinicia o Sider para a veres.': ['Flag applied. Restart Sider to see it.', 'Banderín aplicado. Reinicia Sider para verlo.'],
+  'Bandeira reposta': ['Flag restored', 'Banderín restaurado'],
+  'A ler bandeiras…': ['Reading flags…', 'Leyendo banderines…'],
+  'Copiar uma bandeira…': ['Copy a flag…', 'Copiar un banderín…'],
+  'Que bandeira copiar?': ['Which flag to copy?', '¿Qué banderín copiar?'],
+  'Bandeira copiada': ['Flag copied', 'Banderín copiado'],
+  'Competições & Clubes': ['Competitions & Clubs', 'Competiciones y clubes'],
   'Pesquisar…': ['Search…', 'Buscar…'],
   'Logo da competição': ['Competition logo', 'Logo de la competición'],
   'Badge de manga': ['Sleeve badge', 'Parche de manga'],
@@ -2198,7 +2326,6 @@ export const DICT: Record<string, [string, string]> = {
   'Nas duas': ['Both', 'En ambas'],
   'Largura do rebordo': ['Edge width', 'Ancho del ribete'],
   'Distância da costura': ['Distance from the seam', 'Distancia desde la costura'],
-  'Número de riscas': ['Number of stripes', 'Número de rayas'],
   'Distância da dobra': ['Distance from the fold', 'Distancia desde el doblez'],
   'Largura da faixa do meio (%)': ['Middle band width (%)', 'Ancho de la banda central (%)'],
   'Largura da frente (%)': ['Front width (%)', 'Ancho delantero (%)'],
@@ -2671,4 +2798,31 @@ export const DICT: Record<string, [string, string]> = {
   'Importar tapete em PNG': ['Import carpet as PNG', 'Importar alfombra en PNG'],
   'Exportar tapete em PNG': ['Export carpet as PNG', 'Exportar alfombra en PNG'],
   'Voltar ao original': ['Back to the original', 'Volver al original'],
+  // competition names shown in the Competitions tab
+  'Conference League': ['Conference League', 'Conference League'],
+  'Copa Colômbia': ['Copa Colombia', 'Copa Colombia'],
+  'Copa Libertadores': ['Copa Libertadores', 'Copa Libertadores'],
+  'Copa del Rey': ['Copa del Rey', 'Copa del Rey'],
+  'Coppa Italia': ['Coppa Italia', 'Copa de Italia'],
+  'Coupe de France': ['Coupe de France', 'Copa de Francia'],
+  'DFB-Pokal': ['DFB-Pokal', 'Copa de Alemania'],
+  'DFL-Supercup': ['DFL-Supercup', 'Supercopa de Alemania'],
+  'Johan Cruyff Schaal': ['Johan Cruyff Shield', 'Johan Cruyff Shield'],
+  'KNVB Beker': ['KNVB Cup', 'Copa KNVB'],
+  'Supercopa de España': ['Spanish Super Cup', 'Supercopa de España'],
+  'Supercoppa Italiana': ['Supercoppa Italiana', 'Supercopa de Italia'],
+  'Superliga Dinamarquesa': ['Danish Superliga', 'Superliga danesa'],
+  'AFC Taça da Ásia': ['AFC Asian Cup', 'Copa Asiática (AFC)'],
+  'AFC Liga dos Campeões da Ásia': ['AFC Champions League', 'AFC Liga de Campeones de Asia'],
+  'CAF Taça das Nações Africanas': ['Africa Cup of Nations', 'Copa Africana de Naciones'],
+  'Relatório de erro': ['Error report', 'Informe de error'],
+  'A app fechou inesperadamente': ['The app closed unexpectedly', 'La app se cerró inesperadamente'],
+  'Da última vez a app não fechou como devia.': ['Last time the app did not close properly.', 'La última vez la app no se cerró como debía.'],
+  'Este relatório não inclui o teu nome nem os teus ficheiros, mas pode ter caminhos de pastas: revê antes de enviar. Copia-o para o Discord ou cria um issue no GitHub.': ['This report does not include your name or your files, but it may contain folder paths: check it before sending. Copy it to the Discord or create an issue on GitHub.', 'Este informe no incluye tu nombre ni tus archivos, pero puede tener rutas de carpetas: revísalo antes de enviarlo. Cópialo al Discord o crea un issue en GitHub.'],
+  'Relatório completo copiado': ['Full report copied', 'Informe completo copiado'],
+  'Relatório copiado: cola-o no Discord': ['Report copied: paste it in the Discord', 'Informe copiado: pégalo en el Discord'],
+  'Relatório copiado': ['Report copied', 'Informe copiado'],
+  'Guardar ficheiro': ['Save file', 'Guardar archivo'],
+  'Enviar no Discord': ['Send on Discord', 'Enviar en Discord'],
+  'Criar issue no GitHub': ['Create GitHub issue', 'Crear issue en GitHub'],
 }

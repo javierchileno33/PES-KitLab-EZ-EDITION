@@ -33,7 +33,7 @@ function useVisible(ref: React.RefObject<HTMLElement>): boolean {
 }
 
 /** Kit order on the cards: players first (p1, p2, …), then goalkeepers. */
-export const slotRank = (s: string): number => { const m = s.match(/^([a-z]+)(\d+)(?:x(\d+))?/i); if (!m) return 999; return (m[1].toLowerCase() === 'p' ? 0 : 100) + Number(m[2]) + Number(m[3] ?? 0) / 100 }
+export const slotRank = (s: string): number => { const m = s.match(/^([a-z]+)(\d+)(?:x(\d+)|(-alt))?/i); if (!m) return 999; return (m[1].toLowerCase() === 'p' ? 0 : 100) + Number(m[2]) + (m[4] ? 10 : Number(m[3] ?? 0)) / 100 }
 
 /** Mouse wheel over a kit row scrolls it sideways (only when it overflows, otherwise the page scrolls). */
 const wheelX = (el: HTMLDivElement | null): void => {
@@ -54,10 +54,10 @@ export const draftState = (d: DraftInfo): 'pending' | 'sent' => (!d.exportedAt |
 /** Thumbnails without the versions (p1x1…): a V button at the bottom right of a kit that has some shows / hides them next to it. */
 function Versioned({ slots, render }: { slots: string[]; render: (slot: string, vbtn: JSX.Element | null, i: number) => JSX.Element }): JSX.Element {
   const [open, setOpen] = useState<Set<string>>(new Set())
-  const isVer = (s: string): boolean => /x\d+$/.test(s)
-  const mains = slots.filter((s) => !isVer(s) || !slots.includes(s.replace(/x\d+$/, '')))
+  const isVer = (s: string): boolean => /(x\d+|-alt)$/.test(s)
+  const mains = slots.filter((s) => !isVer(s) || !slots.includes(s.replace(/(x\d+|-alt)$/, '')))
   return <>{mains.map((m, i) => {
-    const vs = slots.filter((s) => isVer(s) && s.replace(/x\d+$/, '') === m)
+    const vs = slots.filter((s) => isVer(s) && s.replace(/(x\d+|-alt)$/, '') === m)
     const on = open.has(m)
     const btn = vs.length ? <button className={'ver-btn' + (on ? ' on' : '')} title={on ? 'Esconder versões' : `Mostrar versões (${vs.length})`} onClick={(e) => { e.stopPropagation(); setOpen((o) => { const n = new Set(o); if (n.has(m)) n.delete(m); else n.add(m); return n }) }}>V</button> : null
     return <Fragment key={m}>{render(m, btn, i)}{on && vs.map((v) => render(v, null, -1))}</Fragment>
@@ -79,6 +79,21 @@ export function DraftThumbs({ d, label }: { d: DraftInfo; label: (slot: string) 
   return <Versioned slots={slots} render={(slot, vbtn, i) => <div key={slot} ref={i === 0 ? ref : undefined} className="kit-thumb" title={label(slot)}>{thumbs?.[slot] ? <img src={thumbs[slot]} alt={slot} /> : thumbs ? <span className="muted">{slot}</span> : <span className="spinner" />}<GkBadge slot={slot} />{vbtn}</div>} />
 }
 
+/** Thumbnail of a game / kit-server kit: memory cache, then the disk cache, then drawn. Also used by the Settings pre-load. */
+export async function loadKitThumb(team: TeamInfo, slot: string): Promise<string | undefined> {
+  const key = `${team.id}:${slot}`
+  const hit = thumbCache.get(key)
+  if (hit) return hit
+  const collar = Number(team.slots.find((x) => x.slot === slot)?.config?.Collar) || 66
+  const stamp = `${await window.kc.thumbStamp(team.id, slot)}|c${collar}|${THUMB_V}`
+  const u = await diskThumb(`k_${team.id}_${slot}`, stamp, async () => {
+    const img = await window.kc.readKitTexture(team.id, slot, 'kit', 2)
+    return img ? shirtThumbBytes(rgbaToCanvas(img), collar) : undefined
+  })
+  if (u) thumbCache.set(key, u)
+  return u || undefined
+}
+
 function KitThumb({ team, slot, vbtn }: { team: TeamInfo; slot: string; vbtn?: JSX.Element | null }): JSX.Element {
   const key = `${team.id}:${slot}`
   const [src, setSrc] = useState(thumbCache.get(key) ?? '')
@@ -88,19 +103,9 @@ function KitThumb({ team, slot, vbtn }: { team: TeamInfo; slot: string; vbtn?: J
   useEffect(() => {
     if (!vis || src) return
     let alive = true
-    void (async () => {
-      const collar = Number(team.slots.find((x) => x.slot === slot)?.config?.Collar) || 66
-      const stamp = `${await window.kc.thumbStamp(team.id, slot)}|c${collar}|${THUMB_V}`
-      const u = await diskThumb(`k_${team.id}_${slot}`, stamp, async () => {
-        const img = await window.kc.readKitTexture(team.id, slot, 'kit', 2)
-        return img ? shirtThumbBytes(rgbaToCanvas(img), collar) : undefined
-      })
-      if (!u) { if (alive) setFailed(true); return }
-      thumbCache.set(key, u)
-      if (alive) setSrc(u)
-    })().catch(() => { if (alive) setFailed(true) })
+    loadKitThumb(team, slot).then((u) => { if (!alive) return; if (u) setSrc(u); else setFailed(true) }).catch(() => { if (alive) setFailed(true) })
     return () => { alive = false }
-  }, [vis, src, team.id, slot, key])
+  }, [vis, src, team, slot])
   return <div ref={ref} className="kit-thumb" title={slot}>{src ? <img src={src} alt={slot} /> : failed ? <span className="muted">{slot}</span> : <span className="spinner" />}<GkBadge slot={slot} />{vbtn}</div>
 }
 
@@ -131,6 +136,17 @@ const CONTINENTS = ['Europa', 'África', 'América do Norte e Central', 'Améric
 const contRank = (l: string): number => { const i = CONTINENTS.indexOf(l); return i < 0 ? 99 : i }
 
 const PT = new Intl.Collator('pt')
+/** leagues named "<Name> - <series>" (Norte/Sul, Serie 1…) collapse under one "<Name>" entry; order kept */
+function seriesGroups<L extends { league: string }>(ls: L[]): { name: string; items: L[] }[] {
+  const out: { name: string; items: L[] }[] = []
+  for (const l of ls) {
+    const i = l.league.lastIndexOf(' - ')
+    const name = i > 0 ? l.league.slice(0, i) : l.league
+    const g = out.find((x) => x.name === name)
+    if (g) g.items.push(l); else out.push({ name, items: [l] })
+  }
+  return out
+}
 export function Teams(): JSX.Element {
   const { teams, openTeam, openDraft, drafts, exportTeams, refreshDrafts, bulkSelection, toggleBulk, setBulk, setView, notify, refreshTeams, progress, closedDrafts, setDraftClosed } = useApp()
   const closed = new Map(drafts.filter((d) => closedDrafts[d.teamId] === d.savedAt).map((d) => [d.teamId, d]))
@@ -192,7 +208,7 @@ export function Teams(): JSX.Element {
       }))
   }, [teams])
   const filtered = useMemo(() => teams.filter((t) =>
-    (t.country === REFEREES) === (country === REFEREES) && (!country || t.country === country) && (!league || t.league === league) && (kitsF === 'all' || (kitsF === 'made' ? draftOf.has(t.id) : kitsF === 'with' ? t.slots.length > 0 : t.slots.length === 0)) &&
+    (t.country === REFEREES) === (country === REFEREES) && (!country || t.country === country) && (!league || (league.startsWith('#T') ? t.tier === Number(league.slice(2)) : t.league === league || t.league.startsWith(league + ' - '))) && (kitsF === 'all' || (kitsF === 'made' ? draftOf.has(t.id) : kitsF === 'with' ? t.slots.length > 0 : t.slots.length === 0)) &&
     (!q || t.name.toLowerCase().includes(q.toLowerCase()) || String(t.id) === q)
   ).sort((a, b) => (a.tier ?? 99) - (b.tier ?? 99) || PT.compare(a.league, b.league) || PT.compare(a.name, b.name)), [teams, country, league, q, kitsF, drafts])
   const list = useMemo(() => filtered.slice(0, 400), [filtered])
@@ -283,7 +299,7 @@ export function Teams(): JSX.Element {
     const order: string[] = []
     const by = new Map<string, TeamInfo[]>()
     for (const t of list) { if (!by.has(t.league)) { by.set(t.league, []); order.push(t.league) } by.get(t.league)!.push(t) }
-    const rank = (g: string): number => (g.startsWith('Competições internacionais (seleções)') ? 0 : g.startsWith('Competições internacionais') ? 1 : 2)
+    const rank = (g: string): number => (g.startsWith('Competições internacionais (seleções)') ? 0 : g.startsWith('Competições internacionais') ? 1 : g === 'Outros' ? 3 : 2)
     order.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, 'pt'))
     return order.map((g) => {
       const open = q ? true : refOpen[g] ?? false
@@ -307,7 +323,7 @@ export function Teams(): JSX.Element {
         <button className={'league' + (!showRecent && tpl === null && !league && !country ? ' active' : '')} onClick={() => { setF({ league: '', country: '', recent: false }) }}>Todas <span>{teams.filter(isPlayable).length}</span></button>
         {countries.map((c) => {
           const isOpen = open_[c.country] ?? c.country === country
-          const single = c.leagues.length === 1
+          const single = false // a country with one division still lists it
           return (
             <div key={c.country} className="country">
               <button
@@ -316,11 +332,50 @@ export function Teams(): JSX.Element {
               >
                 <Flag name={c.country} /><b>{c.country}</b>{!single && <span className="chev">{isOpen ? '▾' : '▸'}</span>}<span className="grow" /><span>{c.total}</span>
               </button>
-              {!single && isOpen && c.leagues.map((l) => (
-                <button key={l.league} className={'league sub' + (tpl === null && league === l.league ? ' active' : '')} onClick={() => { setCountry(c.country); setLeague(l.league) }}>
-                  {l.tier < 99 && <span className="tier">{l.tier}ª</span>}<span className="grow">{l.league}</span><span>{l.n}</span>
-                </button>
-              ))}
+              {!single && isOpen && (() => {
+                type Lg = { league: string; n: number; tier: number }
+                const row = (l: Lg, label: string, pad: number, showTier: boolean): JSX.Element => (
+                  <button key={l.league} className={'league sub' + (tpl === null && league === l.league ? ' active' : '')} style={pad ? { paddingLeft: pad } : undefined} onClick={() => { setCountry(c.country); setLeague(l.league) }}>
+                    {showTier && l.tier < 99 && <span className="tier">{l.tier}ª</span>}<span className="grow">{label}</span><span>{l.n}</span>
+                  </button>
+                )
+                const group = (g: { name: string; items: Lg[] }, pad: number, showTier: boolean): JSX.Element => {
+                  if (g.items.length === 1) return row(g.items[0], g.items[0].league, pad, showTier)
+                  const gk = c.country + '|' + g.name
+                  const gOpen = open_[gk] ?? (league === g.name || g.items.some((l) => l.league === league))
+                  const n = g.items.reduce((a, l) => a + l.n, 0)
+                  return (
+                    <div key={gk}>
+                      <button className={'league sub' + (tpl === null && league === g.name ? ' active' : '')} style={pad ? { paddingLeft: pad } : undefined} onClick={() => { setCountry(c.country); setLeague(g.name); setOpen({ ...open_, [gk]: !gOpen }) }}>
+                        {showTier && g.items[0].tier < 99 && <span className="tier">{g.items[0].tier}ª</span>}<span className="grow">{g.name}</span><span className="chev">{gOpen ? '▾' : '▸'}</span><span>{n}</span>
+                      </button>
+                      {gOpen && g.items.map((l) => row(l, l.league.slice(g.name.length + 3), pad + 12, false))}
+                    </div>
+                  )
+                }
+                // the 5th and 6th divisions are many regional leagues with no common name: each one is a "5ª Divisão" / "6ª Divisão" entry that opens into them
+                const gs = seriesGroups(c.leagues)
+                const bigTier = (t: number): boolean => gs.filter((g) => g.items[0].tier === t).length > 1
+                const shown = new Set<number>()
+                return gs.map((g) => {
+                  const t = g.items[0].tier
+                  if ((t !== 5 && t !== 6) || !bigTier(t)) return group(g, 0, true)
+                  if (shown.has(t)) return null
+                  shown.add(t)
+                  const inTier = gs.filter((x) => x.items[0].tier === t)
+                  const tk = c.country + '|#T' + t
+                  const tOpen = open_[tk] ?? (league === '#T' + t || inTier.some((x) => x.name === league || x.items.some((l) => l.league === league)))
+                  const n = inTier.reduce((a, x) => a + x.items.reduce((m, l) => m + l.n, 0), 0)
+                  return (
+                    <div key={tk}>
+                      <button className={'league sub' + (tpl === null && league === '#T' + t ? ' active' : '')} onClick={() => { setCountry(c.country); setLeague('#T' + t); setOpen({ ...open_, [tk]: !tOpen }) }}>
+                        <span className="tier">{t}ª</span><span className="grow">{t}ª Divisão</span><span className="chev">{tOpen ? '▾' : '▸'}</span><span>{n}</span>
+                      </button>
+                      {tOpen && inTier.map((x) => group(x, 24, false))}
+                    </div>
+                  )
+                })
+              })()}
             </div>
           )
         })}

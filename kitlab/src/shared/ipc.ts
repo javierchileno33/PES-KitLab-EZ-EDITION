@@ -138,8 +138,23 @@ export interface KcApi {
   checkKits(): Promise<KitIssue[]>
   readRefereeFolder(folder: string, n: number, mip: number): Promise<RgbaImage | null>
   listCompGroups(): Promise<CompGroup[]>
+  /** Referee folders of the game with their kit count, and the folder chosen for each competition code. */
+  refereeFolders(): Promise<[[string, number][], Record<string, string>]>
+  setRefereeAssign(code: string, folder: string | null): Promise<void>
   /** Competitions tab: catalogue, previews (PNG data URL), edits (stored in KitCreatorData and written to the Sider maps), share pack */
   compList(): Promise<CompCatalog>
+  // corner flags (beta)
+  cfList(): Promise<CfList>
+  /** a flag's 1024² atlas as a PNG data URL; source 'pack' | 'own', id '' = the game's flag */
+  cfAtlas(source: string, id: string, target: string): Promise<string>
+  /** [x0, y0, x1, y1] of the cloth in the target's atlas */
+  cfCloth(target: string, shape: string): Promise<[number, number, number, number]>
+  cfLoad(name: string): Promise<unknown>
+  cfSave(design: unknown, atlases: Record<string, string>): Promise<void>
+  cfDelete(name: string): Promise<void>
+  cfAssigned(): Promise<CfAssigned>
+  /** one choice of the competitions tab; a null value clears it */
+  cfAssign(kind: keyof CfAssigned, key: string, value: unknown): Promise<void>
   // adboards (beta)
   abList(): Promise<AbList>
   /** a small video (data URL) of a pattern or of a video file, for the editor's player */
@@ -163,6 +178,8 @@ export interface KcApi {
   abAssigned(): Promise<{ now: AbPicks; mine: AbPicks }>
   abAssign(kind: 'comp' | 'team', id: number, pattern: string | null): Promise<void>
   compPreview(kind: 'stadium' | 'ball' | 'logo' | 'badge' | 'coach' | 'emblem' | 'scoreboard', key: string): Promise<string | null>
+  /** the model and colour texture of a ball folder */
+  ballModel(folder: string): Promise<{ meshes: { positions: number[]; uvs: number[]; normals: number[] | null; indices: number[] }[]; texture: string }>
   compSet(id: number, patch: CompPatch): Promise<CompState>
   compTeamStadium(teamId: number, pick: StadiumPick | null): Promise<CompState>
   compTeamSet(teamId: number, patch: TeamPatch): Promise<CompState>
@@ -204,6 +221,9 @@ export interface KcApi {
   exportSnapshotZip(teamId: number, id: string): Promise<string | null>
   backupOriginalZip(teamId: number): Promise<string | null>
   openPath(p: string): Promise<string>
+  logError(line: string): Promise<void>
+  takePendingReport(): Promise<string | null>
+  saveReport(text: string): Promise<string>
 
   saveDraft(teamId: number, projectJson: string, thumbs: Record<string, string>, exported?: boolean): Promise<void>
   loadDraft(teamId: number): Promise<string | null>
@@ -296,3 +316,12 @@ export interface AbCarpet {
   image: string | null
   places: { points: [number, number, number, number][]; tris: number[] }[]
 }
+
+export interface CfFlag { id: string; source: 'pack' | 'own'; label: string; teams: number[]; comps: number[]; targets: string[]; from: string }
+/** The corner flags chosen in the competitions tab: a flag is "pack:<folder>" or "own:<name>", `sider` the tournament ids. */
+export interface CfAssigned {
+  comps?: Record<string, { flag: string; sider: number[] }>
+  teams?: Record<string, string>
+  teamComp?: Record<string, { flag: string; sider: number[] }>
+}
+export interface CfList { flags: CfFlag[]; stadiums: string[] }

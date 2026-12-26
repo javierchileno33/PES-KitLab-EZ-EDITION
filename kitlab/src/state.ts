@@ -1,4 +1,9 @@
+import { recordError } from './errlog'
 import { create } from 'zustand'
+import type { AbPattern, CompCatalog } from '@shared/ipc'
+import type { AbDesign } from './ui/ab/abModel'
+import { askConfirm } from './ui/dialogs'
+import { tabDirty } from './ui/sb/sbHistory'
 import { texturePreview3d, draftThumb3d, shirtPng } from './previews'
 import { warmRecentThumbs } from './draftThumbs'
 import type { GameStatus, TeamInfo, TeamExport, KitExport } from '@shared/types'
@@ -6,14 +11,18 @@ import type { Settings, LibraryItem, DraftInfo, PresetType, KitDefaults } from '
 import type { TeamProject, KitDesign, KitColors, Asset, Logos, OverlayLayer } from './model/design'
 import { defaultLogos, uid, slotOrder, migrateProject, migrateKit, kitAssetIds } from './model/design'
 import { generateSet, teamColorsFromPalette, applyTemplate, TEMPLATES } from './model/templates'
-import { luminance, colorDist, defaultDesign, NONE } from './model/design'
+import { luminance, colorDist, defaultDesign, NONE, numbersOf, isRefereeId } from './model/design'
 import { layersThumb } from './analyzeView'
+import { flagAtlases, type FlagMeta } from './flag'
 import { composeKit, composeRgba, composeLive, composeRelief, composeShine, designConfig, frontThumb, sleeveColour } from './compositor/compose'
 import { palette, dataUrlFromBytes, rgbaToCanvas, canvasToDataUrl, canvasRgba, loadAsset, canvas, ctx2d, trim } from './compositor/images'
 import { findBoxes, recolorNumbers, renderNumbers, type NumberPart } from './compositor/numbers'
 import { atlasImage } from './compositor/atlases'
 
-export type View = 'teams' | 'editor' | 'bulk' | 'analyzer' | 'competitions' | 'sb' | 'scoreboards' | 'ab' | 'library' | 'settings'
+/** what the adboard editor is opened with */
+export interface AbOpen { pattern: AbPattern | null; initial: AbDesign | null; comps: CompCatalog['comps']; teams: TeamInfo[] }
+
+export type View = 'teams' | 'editor' | 'bulk' | 'analyzer' | 'competitions' | 'sb' | 'sbEdit' | 'ab' | 'abEdit' | 'cf' | 'cfEdit' | 'library' | 'settings'
 
 interface State {
   settings: Settings | null
@@ -22,6 +31,13 @@ interface State {
   progress: string
   toast: { kind: 'ok' | 'err'; text: string } | null
   view: View
+  /** the adboard / scoreboard open in its own editor tab; `n` changes when another one is opened */
+  abOpen: (AbOpen & { n: number }) | null
+  sbOpen: { folder: string; n: number } | null
+  openAb(o: AbOpen): Promise<void>
+  openSb(folder: string): void
+  /** the kit editor's X: the project leaves and so does its tab */
+  closeEditor(): void
   project: TeamProject | null
   savedProject: TeamProject | null // last saved version of the open project
   drafts: DraftInfo[]
@@ -51,6 +67,14 @@ interface State {
   /** Editor on one saved shirt template; Guardar writes it back. */
   openUserTemplate(t: UserTemplate): void
   saveUserTemplate(): Promise<void>
+  /** the corner flag open in the editor (FLAG_TEAM) */
+  editingFlag: FlagMeta | null
+  /** the other editor's project while one is in use: the kit's while a flag is open, and the other way round */
+  parked: Parked | null
+  closeFlag(): void
+  openFlag(meta: FlagMeta, kit: KitDesign, assets: Record<string, Asset>): void
+  setFlag(patch: Partial<FlagMeta>): void
+  saveFlag(): Promise<void>
   editingLayerSet: UserLayerSet | null
   openLayerSet(s: UserLayerSet): void
   saveLayerSet(): Promise<void>
@@ -82,6 +106,11 @@ export const PRESET_TEAM = -1
 export const USER_TPL_TEAM = -2
 /** Sandbox project used to edit a saved layer set (Biblioteca → Camadas guardadas → Editar). */
 export const LAYERSET_TEAM = -3
+/** Sandbox project used to edit a corner flag (Bandeiras de Canto): the flag is a window of the shirt front (flag.ts). */
+export const FLAG_TEAM = -4
+type Parked = { project: TeamProject; savedProject: TeamProject | null; activeSlot: string; past: TeamProject[]; future: TeamProject[] }
+const park = (s: { project: TeamProject | null; savedProject: TeamProject | null; activeSlot: string; past: TeamProject[]; future: TeamProject[] }): Parked | null =>
+  (s.project ? { project: s.project, savedProject: s.savedProject, activeSlot: s.activeSlot, past: s.past, future: s.future } : null)
 /** Layers saved from the analyser (KitCreatorData/layers), to insert in other kits. */
 export interface UserLayerSet { id: string; name: string; date: string; layers: OverlayLayer[]; assets: Record<string, Asset>; colors?: Partial<Record<'torso' | 'sleeves' | 'shorts' | 'socks', string>>; thumb?: string }
 /** A saved kit template (KitCreatorData/templates); `brand`: brand tag (model/brands.ts key), '' or missing = none. */
@@ -113,6 +142,20 @@ export const useApp = create<State>((set, get) => ({
   progress: '',
   toast: null,
   view: 'teams',
+  abOpen: null,
+  sbOpen: null,
+  openAb: async (o) => {
+    const name = (x: AbOpen): string | undefined => x.pattern?.name ?? x.initial?.name
+    const cur = get().abOpen
+    if (cur && name(cur) === name(o)) { set({ view: 'abEdit' }); return }
+    if (cur && tabDirty.ab && !(await askConfirm('Há alterações por guardar. Fechar o editor?', { ok: 'Fechar', danger: true }))) return
+    set({ abOpen: { ...o, n: (cur?.n ?? 0) + 1 }, view: 'abEdit' })
+  },
+  openSb: (folder) => {
+    const cur = get().sbOpen
+    set({ sbOpen: cur?.folder === folder ? cur : { folder, n: (cur?.n ?? 0) + 1 }, view: 'sbEdit' })
+  },
+  closeEditor: () => set({ project: null, savedProject: null, past: [], future: [] }),
   project: null,
   savedProject: null,
   drafts: [],
@@ -131,10 +174,17 @@ export const useApp = create<State>((set, get) => ({
   bulkSelection: [],
   teamsFilter: { league: '', country: '', q: '', kits: 'all', recent: true, open: {} },
 
-  setView: (view) => set({ view }),
+  setView: (view) => set((s) => {
+    // the corner flag editor tab and the kit editor share the project: each finds its own again
+    const want = view === 'cfEdit', flag = s.project?.teamId === FLAG_TEAM
+    const fits = !!s.parked && (s.parked.project.teamId === FLAG_TEAM) === want
+    if (s.project ? flag !== want && (fits || flag) : fits) return { view, parked: park(s), ...(fits ? s.parked! : { project: null, savedProject: null, past: [], future: [] }) }
+    return { view }
+  }),
   notify: (kind, text) => {
+    if (kind === 'err') recordError(text)
     set({ toast: { kind, text } })
-    setTimeout(() => { if (get().toast?.text === text) set({ toast: null }) }, kind === 'err' ? 8000 : 4000)
+    setTimeout(() => { if (get().toast?.text === text) set({ toast: null }) }, kind === 'err' ? 15000 : 4000)
   },
   init: async () => {
     window.kc.onProgress((m) => set({ progress: m }))
@@ -180,6 +230,26 @@ export const useApp = create<State>((set, get) => ({
     const nt: UserTemplate = { ...t, date: new Date().toISOString(), kit, assets: Object.fromEntries([...used].filter((a) => p.assets[a]).map((a) => [a, p.assets[a]])) }
     await window.kc.saveUserTemplate(t.id, JSON.stringify(nt))
     set({ savedProject: p, editingTemplate: nt })
+  },
+  editingFlag: null,
+  parked: null,
+  closeFlag: () => set((s) => (s.project?.teamId === FLAG_TEAM
+    ? { ...(s.parked ?? { project: null, savedProject: null, past: [], future: [] }), parked: null, editingFlag: null }
+    : { parked: s.parked?.project.teamId === FLAG_TEAM ? null : s.parked, editingFlag: null })),
+  openFlag: (meta, kit, assets) => {
+    const proj: TeamProject = { version: 1, teamId: FLAG_TEAM, teamName: meta.title, league: '', updateGameEmblem: false, kits: [kit], assets }
+    get().loadProject(proj, meta.saved ? proj : null)
+    set({ view: 'cfEdit', activeSlot: 'p1', editingFlag: meta })
+  },
+  setFlag: (patch) => set((s) => (s.editingFlag ? { editingFlag: { ...s.editingFlag, ...patch }, savedProject: s.savedProject === s.project ? null : s.savedProject } : {})),
+  saveFlag: async () => {
+    const p = get().project, meta = get().editingFlag
+    if (!p || p.teamId !== FLAG_TEAM || !meta) return
+    const kit = p.kits[0], used = kitAssetIds(kit)
+    const assets = Object.fromEntries([...used].filter((a) => p.assets[a]).map((a) => [a, p.assets[a]]))
+    const atlases = await flagAtlases(kit, p.assets, meta)
+    await window.kc.cfSave({ ...meta, saved: true, kit, assets }, atlases)
+    set({ savedProject: p, editingFlag: { ...meta, saved: true } })
   },
   editingLayerSet: null,
   openLayerSet: (s) => {
@@ -233,7 +303,7 @@ export const useApp = create<State>((set, get) => ({
     const s = await window.kc.saveSettings({ defaults: { ...def, presets } })
     set({ settings: s, savedProject: p })
   },
-  loadProject: (raw, savedRaw) => { const p = migrateProject(raw); const saved = savedRaw ? (savedRaw === raw ? p : migrateProject(savedRaw)) : savedRaw; set({ project: p, savedProject: saved === undefined ? p : saved, activeSlot: p.kits[0]?.slot ?? 'p1', past: [], future: [] }) },
+  loadProject: (raw, savedRaw) => { const p = migrateProject(raw); const saved = savedRaw ? (savedRaw === raw ? p : migrateProject(savedRaw)) : savedRaw; const s = get(); if (s.parked && (s.parked.project.teamId === FLAG_TEAM) === (p.teamId === FLAG_TEAM)) set({ parked: null }); if (s.project && (s.project.teamId === FLAG_TEAM) !== (p.teamId === FLAG_TEAM)) set({ parked: park(s) }); set({ project: p, savedProject: saved === undefined ? p : saved, activeSlot: p.kits[0]?.slot ?? 'p1', past: [], future: [] }) },
   refreshDrafts: async () => set({ drafts: await window.kc.listDrafts() }),
   openDraft: async (teamId) => {
     const j = await window.kc.loadDraft(teamId)
@@ -511,8 +581,10 @@ export async function newTeamProject(team: TeamInfo, opts: { fromGame?: boolean 
 
 // ---------------------------------------------------------------- export
 async function numbersFor(team: TeamProject, k: KitDesign, part: NumberPart): Promise<{ width: number; height: number; data: Uint8Array } | undefined> {
-  if (k.numbers.mode === 'game') return undefined
-  const r = await atlasImage(team.teamId, k.slot, part, k.numbers, team.assets)
+  const spec = numbersOf(k)
+  // 'game': the team keeps its own files; referee sets have no numbers to write
+  if (spec.mode === 'game' || (spec.mode === 'default' && isRefereeId(team.teamId))) return undefined
+  const r = await atlasImage(team.teamId, k.slot, part, spec, team.assets)
   if (!r) return undefined
   if (r.img instanceof OffscreenCanvas) return { width: r.img.width, height: r.img.height, data: canvasRgba(r.img) }
   return { width: r.img.width, height: r.img.height, data: r.img.data }

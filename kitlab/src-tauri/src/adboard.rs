@@ -340,7 +340,7 @@ fn encode_panels(exe: &str, sources: &[Source], copies: &[Copy], w: usize, h: us
 }
 
 /// (file name, data) of the entries of an FPK.
-fn fpk_entries(d: &[u8]) -> Vec<(String, &[u8])> {
+pub(crate) fn fpk_entries(d: &[u8]) -> Vec<(String, &[u8])> {
     let u = |o: usize| d.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize).unwrap_or(0);
     let n = d.get(0x24..0x28).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize).unwrap_or(0);
     (0..n.min(256)).filter_map(|i| {
@@ -386,31 +386,9 @@ impl Store {
     /// Copies the ones not copied yet. Videos are cut to their first second.
     fn ab_cache_models(&self) -> Result<()> {
         let (cache, roots) = (self.ab_models_dir(), self.ab_roots());
-        for n in MODEL_PATTERNS {
-            let movies = format!("{BILL}/{n}/movie");
-            // the video is written last: with it there, the copy is whole
-            if cache.join(&movies).is_dir() { continue; }
-            let Some(root) = roots.iter().find(|r| r.join(&movies).is_dir()) else { continue };
-            for dir in [format!("{BILL}/{n}"), format!("{MODELS}/{n}"), format!("{HIT}/{n}")] { copy_tree(&root.join(&dir), &cache.join(&dir), "movie")?; }
-            // the textures its boards ask for in other patterns' folders
-            let fpk = fs::read(root.join(format!("{MODELS}/{n}/#Win/{n}.fpk"))).unwrap_or_default();
-            for c in TEXTURE_DIR.captures_iter(&fpk) {
-                let dir = format!("{MODELS}/{}/sourceimages", String::from_utf8_lossy(&c[1]));
-                if let Some(r) = roots.iter().find(|r| r.join(&dir).is_dir()) { copy_tree(&r.join(&dir), &cache.join(&dir), "")?; }
-            }
-            let mut cut = vec![];
-            for e in fs::read_dir(root.join(&movies))?.flatten() {
-                use std::io::{Read, Seek, SeekFrom};
-                let start = head(&e.path(), 16 << 20)?;
-                let mut f = fs::File::open(e.path())?;
-                f.seek(SeekFrom::End(-(f.metadata()?.len().min(4096) as i64)))?;
-                let mut tail = vec![];
-                f.read_to_end(&mut tail)?;
-                cut.push((e.file_name(), usm::short(&start, &tail)?));
-            }
-            fs::create_dir_all(cache.join(&movies))?;
-            for (file, data) in cut { fs::write(cache.join(&movies).join(file), data)?; }
-        }
+        cache_models(&cache, &roots)?;
+        // no pack installed: the models that come inside the app
+        if MODEL_PATTERNS.iter().any(|n| !cache.join(format!("{BILL}/{n}/movie")).is_dir()) { unpack_bundled(&cache)?; }
         Ok(())
     }
 
@@ -434,6 +412,13 @@ impl Store {
     fn ab_read(&self, rel: &str, cpk: Option<&Cpk>) -> Option<Vec<u8>> {
         let ours = self.our_livecpk().ok();
         ours.into_iter().chain(self.ab_roots()).chain([self.ab_models_dir()]).find_map(|r| fs::read(r.join(rel)).ok()).or_else(|| cpk?.read(rel).ok())
+    }
+
+    /// Every copy of a file of a pattern, best first: ours, the packs, our copy of the models, the game.
+    fn ab_copies(&self, rel: &str) -> Vec<Vec<u8>> {
+        let mut v: Vec<Vec<u8>> = self.our_livecpk().ok().into_iter().chain(self.ab_roots()).chain([self.ab_models_dir()]).filter_map(|r| fs::read(r.join(rel)).ok()).collect();
+        v.extend(self.ab_cpk().and_then(|c| c.read(rel).ok()));
+        v
     }
 
     /// The highest priority config that is not ours.
@@ -490,6 +475,8 @@ impl Store {
 
     /// The video of a pattern, at most `max` bytes of its start.
     fn ab_movie(&self, name: &str, max: u64) -> Result<Vec<u8>> {
+        // the models that come inside the app: if they cannot be unpacked the error says why (not just "sem ficheiros XML")
+        self.ab_cache_models().map_err(|e| anyhow!("{name}: não foi possível preparar os modelos base ({e})"))?;
         let cpk = self.ab_cpk();
         let xml = self.ab_read(&format!("{BILL}/{name}/{name}_df.xml"), cpk.as_ref()).ok_or_else(|| anyhow!("{name}: sem ficheiros XML"))?;
         let xml = String::from_utf8_lossy(&xml);
@@ -595,9 +582,11 @@ impl Store {
         let (w, h) = if design["sources"].is_array() {
             let side = |i: usize| design["frame"][i].as_u64().filter(|n| (16..=2048).contains(n) && n % 2 == 0).map(|n| n as usize).ok_or_else(|| anyhow!("tamanho de vídeo inválido"));
             let (w, h) = (side(0)?, side(1)?);
-            let mut b = self.ab_read(&fpk_at, None).ok_or_else(|| anyhow!("falta o pack de adboards com o modelo {source}"))?;
-            if patch_boards(&mut b, &targets_of(design))? == 0 { bail!("o modelo {source} não tem placards reconhecidos"); }
-            fpk = Some(b);
+            let copies = self.ab_copies(&fpk_at);
+            if copies.is_empty() { bail!("falta o pack de adboards com o modelo {source}"); }
+            // the first copy the patch works on: a pack's or an older copy of ours may be of another kind
+            fpk = copies.into_iter().find_map(|mut b| patch_boards(&mut b, &targets_of(design)).is_ok_and(|n| n > 0).then_some(b));
+            if fpk.is_none() { bail!("o modelo {source} não tem placards reconhecidos"); }
             let (sources, copies) = frame_plan(design, pngs, w, h)?;
             encode_panels(&exe, &sources, &copies, w, h, design["transSecs"].as_f64().unwrap_or(0.5).clamp(0.05, 10.0), &m1v)?;
             (w as u32, h as u32)
@@ -632,16 +621,25 @@ impl Store {
                 fs::rename(&own, &m1v)?;
             }
             if centre_uv || centre.is_some() || design["targets"].is_array() {
-                let mut b = self.ab_read(&fpk_at, None).ok_or_else(|| anyhow!("falta o pack de adboards com o modelo {source}"))?;
-                if centre_uv {
-                    let uv = |k: usize| std::array::from_fn(|i| design["centreUv"][k][i].as_f64().unwrap_or(0.0) as f32);
-                    patch_centre(&mut b, [uv(0), uv(1)], main as f32 / h as f32)?;
-                } else if let Some(mesh) = design["mesh"].as_u64() {
-                    patch_some(&mut b, mesh as usize, &targets_of(design))?;
-                } else if patch_boards(&mut b, &targets_of(design))? == 0 {
-                    bail!("o modelo {source} não tem placards reconhecidos");
+                // every copy of the model, in priority order: a pack's or an older copy of ours may be of another kind,
+                // so the first one the patch works on is used
+                let copies = self.ab_copies(&fpk_at);
+                if copies.is_empty() { bail!("falta o pack de adboards com o modelo {source}"); }
+                let mut last = anyhow!("o modelo {source} não tem placards reconhecidos");
+                for mut b in copies {
+                    let done = (|| -> Result<()> {
+                        if centre_uv {
+                            let uv = |k: usize| std::array::from_fn(|i| design["centreUv"][k][i].as_f64().unwrap_or(0.0) as f32);
+                            patch_centre(&mut b, [uv(0), uv(1)], main as f32 / h as f32)
+                        } else if let Some(mesh) = design["mesh"].as_u64() {
+                            patch_some(&mut b, mesh as usize, &targets_of(design)).map(|_| ())
+                        } else if patch_boards(&mut b, &targets_of(design))? == 0 {
+                            bail!("o modelo {source} não tem placards reconhecidos")
+                        } else { Ok(()) }
+                    })();
+                    match done { Ok(()) => { fpk = Some(b); break }, Err(e) => last = e }
                 }
-                fpk = Some(b);
+                if fpk.is_none() { return Err(last); }
             }
             (w, h)
         };
@@ -673,7 +671,7 @@ impl Store {
     fn ab_write_pattern(&self, name: &str, base: &str, movie: &[u8], fpk: Option<Vec<u8>>) -> Result<()> {
         let ours = self.our_livecpk()?;
         let cpk = self.ab_cpk();
-        let df = self.ab_read(&format!("{BILL}/{base}/{base}_df.xml"), cpk.as_ref()).ok_or_else(|| anyhow!("{base}: sem ficheiros XML"))?;
+        let df = self.ab_read(&format!("{BILL}/{base}/{base}_df.xml"), cpk.as_ref()).ok_or_else(|| anyhow!("falta o pack de adboards com o modelo {base}"))?;
         let dir = ours.join(BILL).join(name);
         fs::create_dir_all(dir.join("movie"))?;
         for v in ["df", "dr", "nf", "nr"] {
@@ -817,6 +815,55 @@ fn copy_tree(from: &Path, to: &Path, skip: &str) -> Result<()> {
     Ok(())
 }
 
+/// The pack's models as `cache_models` leaves them, zipped (rebuilt by the ignored test `build_model_bundle`).
+static BUNDLE: &[u8] = include_bytes!("../assets/ab_models.zip");
+
+fn unpack_bundled(cache: &Path) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(BUNDLE))?;
+    // the videos last: with one there, the copy of its model is whole
+    let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    names.sort_by_key(|n| n.contains("/movie/"));
+    for n in names {
+        let to = cache.join(&n);
+        if n.ends_with('/') || to.exists() { continue; }
+        if let Some(d) = to.parent() { fs::create_dir_all(d)?; }
+        let mut b = vec![];
+        zip.by_name(&n)?.read_to_end(&mut b)?;
+        fs::write(to, b)?;
+    }
+    Ok(())
+}
+
+/// Copies the pack's model patterns not in `cache` yet. Videos are cut to their first second.
+fn cache_models(cache: &Path, roots: &[PathBuf]) -> Result<()> {
+        for n in MODEL_PATTERNS {
+            let movies = format!("{BILL}/{n}/movie");
+            // the video is written last: with it there, the copy is whole
+            if cache.join(&movies).is_dir() { continue; }
+            let Some(root) = roots.iter().find(|r| r.join(&movies).is_dir()) else { continue };
+            for dir in [format!("{BILL}/{n}"), format!("{MODELS}/{n}"), format!("{HIT}/{n}")] { copy_tree(&root.join(&dir), &cache.join(&dir), "movie")?; }
+            // the textures its boards ask for in other patterns' folders
+            let fpk = fs::read(root.join(format!("{MODELS}/{n}/#Win/{n}.fpk"))).unwrap_or_default();
+            for c in TEXTURE_DIR.captures_iter(&fpk) {
+                let dir = format!("{MODELS}/{}/sourceimages", String::from_utf8_lossy(&c[1]));
+                if let Some(r) = roots.iter().find(|r| r.join(&dir).is_dir()) { copy_tree(&r.join(&dir), &cache.join(&dir), "")?; }
+            }
+            let mut cut = vec![];
+            for e in fs::read_dir(root.join(&movies))?.flatten() {
+                use std::io::{Read, Seek, SeekFrom};
+                let start = head(&e.path(), 16 << 20)?;
+                let mut f = fs::File::open(e.path())?;
+                f.seek(SeekFrom::End(-(f.metadata()?.len().min(4096) as i64)))?;
+                let mut tail = vec![];
+                f.read_to_end(&mut tail)?;
+                cut.push((e.file_name(), usm::short(&start, &tail)?));
+            }
+            fs::create_dir_all(cache.join(&movies))?;
+            for (file, data) in cut { fs::write(cache.join(&movies).join(file), data)?; }
+        }
+        Ok(())
+}
+
 /// config.xml without the rules of this pattern (every other byte stays).
 fn without_rules(config: &[u8], name: &str) -> Vec<u8> {
     config.split_inclusive(|&c| c == b'\n').filter(|l| !parse_config(&String::from_utf8_lossy(l)).iter().any(|c| c.pattern.eq_ignore_ascii_case(name))).flatten().copied().collect()
@@ -874,6 +921,45 @@ fn design_conds(d: &Value) -> Vec<AbCond> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_bayern_boards_patch() {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(BUNDLE)).unwrap();
+        let mut b = vec![];
+        zip.by_name(&format!("{MODELS}/ger_bayern/#Win/ger_bayern.fpk")).unwrap().read_to_end(&mut b).unwrap();
+        let es = fpk_entries(&b);
+        eprintln!("entries: {:?}", es.iter().map(|(n, d)| (n.clone(), d.len())).collect::<Vec<_>>());
+        let t = [Target { x: 0.0, z: 0.0, uv: [0.0, 0.0, 0.25, 0.5] }];
+        eprintln!("patched {}", patch_boards(&mut b, &t).unwrap());
+    }
+
+    /// Rebuilds assets/ab_models.zip from the installed pack: `cargo test --release build_model_bundle -- --ignored`
+    #[test]
+    #[ignore]
+    fn build_model_bundle() {
+        let root = PathBuf::from(r"D:\Games\SP Football Life 2027\SiderAddons\livecpk\Adboard_FL26");
+        let tmp = std::env::temp_dir().join("kc_ab_models");
+        let _ = fs::remove_dir_all(&tmp);
+        cache_models(&tmp, &[root]).unwrap();
+        let mut zip = zip::ZipWriter::new(fs::File::create(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ab_models.zip")).unwrap());
+        let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for f in walk(&tmp) {
+            zip.start_file(f.strip_prefix(&tmp).unwrap().to_string_lossy().replace('\\', "/"), opt).unwrap();
+            zip.write_all(&fs::read(&f).unwrap()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn the_bundled_models_unpack_whole() {
+        let tmp = std::env::temp_dir().join("kc_ab_unpack");
+        let _ = fs::remove_dir_all(&tmp);
+        unpack_bundled(&tmp).unwrap();
+        for n in MODEL_PATTERNS {
+            assert!(tmp.join(format!("{BILL}/{n}/{n}_df.xml")).is_file() && tmp.join(format!("{MODELS}/{n}/#Win/{n}.fpk")).is_file() && tmp.join(format!("{BILL}/{n}/movie")).is_dir(), "{n}");
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn our_rules_go_first_and_last() {

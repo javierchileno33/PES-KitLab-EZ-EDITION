@@ -3,13 +3,14 @@
  * Geometry (patterns, shapes, text) is rasterised once into cached masks; colours, gradients, blending, logo tinting
  * and placement are GPU work, so editing a colour or moving a logo is instant.
  */
-import type { CollarStyle, CollarSpec, KitDesign, Asset, LogoPlacement, OverlayLayer, Fill, PatternSpec, TextureSpec, StitchSpec } from '../model/design'
+import type { CollarStyle, CollarSpec, KitDesign, Asset, LogoPlacement, OverlayLayer, Fill, PatternSpec, TextureSpec, StitchSpec, FlagLook } from '../model/design'
 import { hexToRgb, contrastOn, migrateKit, solid, fillMain, luminance, resolveGroups, LOGO_BASE, shortsBase, NUMBER_DEFAULTS, RAGLAN_DEFAULT } from '../model/design'
 import { S, REGIONS, SPOTS, pathOf, TORSO, SEAM, SHORTS_FRAME, SOCK_FRAME, LEGS, sleeveSeam, SLEEVE_SEAMS, PANEL, NECK_HOLE, BACK_AXIS, backY, mirrorX, type Pt, SLEEVE_CAP } from './uv'
 import { drawTorsoPattern, drawSleevePattern, drawShortsPattern, drawSocksPattern, drawTexture } from './patterns'
 import { loadAsset, outlineImage, recolor, cleanRects, imgW, imgH, canvas, ctx2d, type Img } from './images'
 import { drawSeams, fabricTile, texturePaint, texturePaintShared, fabricPaint, TEXTURE_LOOK } from './fabric'
 import { drawDesign } from './designs'
+import { FLAG_WINDOW, COMMON_CLOTH, shapePath, FLAG_SHAPES } from '../flagShape'
 import { stitchCanvas } from './stitch'
 import { collarModel } from '../three/comet'
 import { renderToCanvas, renderToRgba, renderToShared, hasRgba, onGpuReset, type Pass, type MaskSrc, type ImageSource, type Clip } from './gpu'
@@ -283,6 +284,47 @@ function tileCell(L: OverlayLayer): OffscreenCanvas | null {
 }
 let cellK = 1
 
+/** Fills the box (x, y, w, h) with the pattern cell: a mosaic, or (tileMode h / v) one row / column centred on (cx, cy). */
+function fillTile(l: G, cell: OffscreenCanvas, L: OverlayLayer, cx: number, cy: number, x: number, y: number, w: number, h: number): void {
+  const mode = L.tileMode ?? 'both', cw = cell.width / cellK, ch = cell.height / cellK
+  const pt = l.createPattern(cell, mode === 'h' ? 'repeat-x' : mode === 'v' ? 'repeat-y' : 'repeat')!
+  pt.setTransform(new DOMMatrix().translate(mode === 'v' ? cx - cw / 2 : 0, mode === 'h' ? cy - ch / 2 : 0).scale(1 / cellK))
+  l.fillStyle = pt; l.imageSmoothingQuality = 'high'
+  if (mode === 'h') l.fillRect(x, cy - ch / 2, w, ch)
+  else if (mode === 'v') l.fillRect(cx - cw / 2, y, cw, h)
+  else l.fillRect(x, y, w, h)
+}
+
+/** The collar band (texture px): x box of the usual collar models, fold in the middle of its height. */
+const COLLAR_BAND = { x0: 656, w: 736, y0: 1866, h: 168 }
+/** A custom pattern / picture on the collar band ("Gola" chip of image layers): own canvas, clipped to the collar. */
+function collarImagePasses(out: Pass[], L: OverlayLayer, img: ImageSource | null, op: number, blend: GlobalCompositeOperation | undefined, mask2?: MaskSrc): void {
+  const { x0, w, y0, h } = COLLAR_BAND, mx = x0 + w / 2, my = y0 + h / 2
+  const tintCol = L.tileTint === 'color' ? fillMain(L.fill, L.color) : ''
+  out.push({
+    t: 'rgba', clip: 'collar', opacity: op, blend, mask2, mask2Invert: L.maskInvert,
+    key: 'collarImg:' + geomKey(L, [tintCol, img ? imgW(img) : 0, tileImgs.get(L.assetId ?? '') ? 1 : 0]),
+    img: () => {
+      const cv = canvas(S, S), g = ctx2d(cv)
+      if (L.fit === 'tile') {
+        const cell = tileCell(L)
+        // same size / rotation / offset controls as on the shirt (about the band's middle); the box is big so a shrunk pattern still covers it
+        if (cell) { g.save(); transform(g, L, mx, my); flipContent(g, L, mx, my); fillTile(g, cell, L, mx, my, x0 - 3000, y0 - 3000, w + 6000, h + 6000); g.restore() }
+      } else if (img) {
+        const iw = imgW(img), ih = imgH(img), z = (L.zoom ?? 100) / 100
+        // "part": stretched over the whole band; free: fitted in a `size` box at the nape, shifted by the layer's x / y offset
+        const [dw, dh] = L.fit === 'part' ? [w * (L.sx ?? 1) * z, h * (L.sy ?? 1) * z] : (() => { const r = Math.min((L.size ?? 300) / iw, (L.size ?? 300) / ih); return [iw * r * (L.sx ?? 1) * z, ih * r * (L.sy ?? 1) * z] })()
+        const cx = mx + (L.fit === 'part' ? L.dx ?? 0 : (L.x ?? 1024) - 1024), cy = my + (L.fit === 'part' ? L.dy ?? 0 : (L.y ?? 1300) - 1300)
+        g.save(); g.translate(cx, cy); g.rotate(((L.rotation ?? 0) * Math.PI) / 180); g.scale(L.flipImgX ? -1 : 1, L.flipImgY ? -1 : 1)
+        g.drawImage(img as CanvasImageSource, -dw / 2, -dh / 2, dw, dh)
+        g.restore()
+      }
+      if (tintCol) { g.globalCompositeOperation = 'source-in'; g.fillStyle = tintCol; g.fillRect(0, 0, S, S) }
+      return cv
+    }
+  })
+}
+
 /** Free drawing: round strokes in texture space (erase strokes paint black = no layer), optional symmetric copy. */
 function drawStrokes(l: G, L: OverlayLayer): void {
   l.lineCap = l.lineJoin = 'round'
@@ -381,7 +423,7 @@ function frontContent(l: G, L: OverlayLayer): void {
     l.restore()
   } else if (L.kind === 'image' && L.fit === 'tile') {
     const cell = tileCell(L)
-    if (cell) { const pt = l.createPattern(cell, 'repeat')!; if (cellK !== 1) pt.setTransform(new DOMMatrix().scale(1 / cellK)); l.fillStyle = pt; l.imageSmoothingQuality = 'high'; l.fillRect(TORSO.x0 - 1400, SEAM - 1400, TORSO.x1 - TORSO.x0 + 2800, 3800) }
+    if (cell) fillTile(l, cell, L, FRONT_CENTER.x, FRONT_CENTER.y, TORSO.x0 - 1400, SEAM - 1400, TORSO.x1 - TORSO.x0 + 2800, 3800)
   } else if (L.kind === 'image' && L.fit !== 'uv') {
     // a picture used as a mask (its own colours are painted by its own passes): its shape in the layer's place
     const src = L.assetId ? tileImgs.get(L.assetId) : undefined
@@ -1252,6 +1294,7 @@ async function layerPassesRaw(out: Pass[], L: OverlayLayer, all: OverlayLayer[],
     if (!L.assetId || !assets[L.assetId]) return
     if (!tileImgs.has(L.assetId) && tileImgs.size > 24) tileImgs.clear()
     tileImgs.set(L.assetId, await loadAsset(assets[L.assetId]))
+    if (L.onCollar && part === 'torso') collarImagePasses(out, L, null, op, blend, refMask(L, all, s2s))
     if (L.tileTint !== 'color') { tileRgbaPasses(out, L, part, op, blend, refMask(L, all, s2s), L.maskInvert); return }
     // one colour: falls through to the mask path below like any graphic layer
   } else if ((L.kind === 'image' && L.fit === 'uv') || (L.kind === 'vector' && L.vspace === 'uv')) {
@@ -1339,6 +1382,7 @@ async function layerPassesRaw(out: Pass[], L: OverlayLayer, all: OverlayLayer[],
           }
         })
       }
+      if (L.onCollar) collarImagePasses(out, L, img, op, blend)
       tintImagePasses(out, first, L)
       maskImagePasses(out, first, L, all, s2s)
       return
@@ -1924,6 +1968,110 @@ const SOCKS_RECTS: [number, number, number, number][] = [[0, 620, 410, 1160], [1
 
 const specKey = (sp: PatternSpec, extra?: unknown): string => JSON.stringify([sp.id, sp.count, sp.width, sp.angle, sp.gap, sp.offset, sp.stripeW, sp.dx, sp.dy, sp.warp, extra])
 
+// ---------------------------------------------------------------- corner flags
+let creases: Promise<Img | null> | null = null
+/** The creases of a plain white flag of the pack (Ceará), as grey over the cloth. */
+function flagCreases(): Promise<Img | null> {
+  creases ??= window.kc.cfAtlas('pack', 'Teams\\Brazil\\Ceará', 'common').then(async (url) => {
+    const im = new Image()
+    im.src = url
+    await im.decode()
+    const c = canvas(FLAG_WINDOW.w, FLAG_WINDOW.h), g = ctx2d(c), k = im.width / 1024, [x0, y0, x1, y1] = COMMON_CLOTH
+    g.drawImage(im, x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k, 0, 0, c.width, c.height)
+    return c as unknown as Img
+  }).catch(() => null)
+  return creases
+}
+
+/**
+ * A corner flag: the base (colour or picture) over the whole texture, the layers, then the emblem, the creases, the
+ * weave, the stitching and what the shape cuts off. Only FLAG_WINDOW reaches the game (see flag.ts).
+ */
+async function flagPasses(d: KitDesign, look: FlagLook, assets: Record<string, Asset>): Promise<Pass[]> {
+  const out: Pass[] = [], F = d.fills ?? {}, W = FLAG_WINDOW
+  const base = d.base.kind === 'image' && d.base.imageAssetId ? assets[d.base.imageAssetId] : undefined
+  if (base) {
+    const img = await loadAsset(base), rec = d.base.recolor ?? []
+    out.push({ t: 'rgba', clip: 'all', key: 'base:' + JSON.stringify([base.id, base.dataUrl.length, rec]), img: () => {
+      if (!rec.length) return img
+      const cv = canvas(S, S), g = ctx2d(cv)
+      g.drawImage(img, 0, 0, S, S)
+      recolor(g, S, S, rec)
+      return cv
+    } })
+  } else out.push({ t: 'fill', fill: F.shirt ?? solid(d.colors.shirt), clip: 'all' })
+  const layers = resolveGroups(d.layers)
+  for (const L of layers) await layerPasses(out, L, layers, assets, false)
+  const paint = (key: string, draw: (g: G) => void, blend?: GlobalCompositeOperation): void => {
+    out.push({ t: 'rgba', clip: 'all', key, blend, img: () => { const c = canvas(S, S); draw(ctx2d(c)); return c } })
+  }
+  const crest = look.crest.on && look.crest.assetId ? assets[look.crest.assetId] : undefined
+  if (crest) {
+    // a triangle's middle is nearer the pole and lower: centred there and smaller
+    const tri = look.shape === 'tri1' || look.shape === 'tri2'
+    const cx = (FLAG_SHAPES.find((s) => s.id === look.shape) ?? FLAG_SHAPES[0]).cx
+    const img = await loadAsset(crest), h = (W.h * look.crest.size * (tri ? 0.7 : 1)) / 100, k = h / Math.max(imgW(img), imgH(img))
+    // the long pennant's model stretches the picture sideways
+    const sx = look.shape === 'tri1' ? 0.68 : 1
+    paint('flag-crest:' + JSON.stringify([look.crest, look.shape, crest.dataUrl.length]), (g) => {
+      g.translate(W.x + W.w * cx + look.crest.dx, W.y + W.h / 2 + look.crest.dy)
+      g.scale(sx, 1)
+      g.rotate((look.crest.rotation * Math.PI) / 180)
+      const w = imgW(img) * k, hh = imgH(img) * k, line = look.crest.line ?? 0
+      if (line) {
+        // the emblem's silhouette in one colour, stamped all round it
+        const sil = canvas(Math.ceil(w), Math.ceil(hh)), c = ctx2d(sil)
+        c.drawImage(img, 0, 0, w, hh)
+        c.globalCompositeOperation = 'source-in'
+        c.fillStyle = look.crest.lineColor ?? '#ffffff'
+        c.fillRect(0, 0, w, hh)
+        for (let a = 0; a < 32; a++) g.drawImage(sil, -w / 2 + line * Math.cos((a * Math.PI) / 16), -hh / 2 + line * Math.sin((a * Math.PI) / 16))
+      }
+      g.drawImage(img, -w / 2, -hh / 2, w, hh)
+    })
+  }
+  const white = look.folds > 0 ? await flagCreases() : null
+  if (white) paint('flag-folds:' + look.folds, (g) => {
+    g.drawImage(white, W.x, W.y, W.w, W.h)
+    const im = g.getImageData(W.x, W.y, W.w, W.h), p = im.data
+    let max = 1
+    for (let i = 0; i < p.length; i += 4) max = Math.max(max, p[i])
+    for (let i = 0; i < p.length; i += 4) { const v = 255 * Math.max(0.35, 1 - ((max - p[i]) / max) * (look.folds / 12)); p[i] = p[i + 1] = p[i + 2] = v; p[i + 3] = 255 }
+    g.putImageData(im, W.x, W.y)
+  }, 'multiply')
+  if (look.fabric) texturePasses(out, [{ t: 'fill', fill: solid('#fff'), clip: 'all', mask: { key: 'flag-all', draw: (g) => g.fillRect(0, 0, S, S) } }], look.fabric, 'flag-fab', 1)
+  if (look.stitch.on) paint('flag-stitch:' + JSON.stringify([look.stitch, look.shape]), (g) => {
+    // the outline, drawn inwards: two dashed rows
+    const k = (look.stitch.scale ?? 100) / 100
+    g.beginPath()
+    shapePath(g, look.shape, W.x, W.y, W.w, W.h)
+    g.clip()
+    g.strokeStyle = look.stitch.color
+    g.setLineDash([11 * k, 7 * k])
+    g.lineWidth = 34 * k; g.stroke()
+    g.globalCompositeOperation = 'destination-out'
+    g.setLineDash([])
+    g.lineWidth = 28 * k; g.stroke()
+    g.globalCompositeOperation = 'source-over'
+    g.setLineDash([11 * k, 7 * k])
+    g.lineWidth = 20 * k; g.stroke()
+    g.globalCompositeOperation = 'destination-out'
+    g.setLineDash([])
+    g.lineWidth = 14 * k; g.stroke()
+    g.globalCompositeOperation = 'destination-in'
+    g.fillStyle = `rgba(0,0,0,${(look.stitch.opacity ?? 100) / 100})`
+    g.fillRect(0, 0, S, S)
+  })
+  if (look.shape !== 'rect') paint('flag-cut:' + look.shape, (g) => {
+    g.fillStyle = '#1b1f27'
+    g.beginPath()
+    g.rect(0, 0, S, S)
+    shapePath(g, look.shape, W.x, W.y, W.w, W.h)
+    g.fill('evenodd')
+  })
+  return out
+}
+
 export interface ComposeOptions { size?: number; scale?: number; skipLogos?: boolean; skipFabric?: boolean; skipStitch?: boolean; overlay?: { key: string; img: ImageSource } }
 
 export async function buildPasses(design: KitDesign, assets: Record<string, Asset>, opt: ComposeOptions = {}): Promise<{ passes: Pass[]; s2s: boolean }> {
@@ -1931,6 +2079,7 @@ export async function buildPasses(design: KitDesign, assets: Record<string, Asse
   shoulderShape = d.raglan && d.base.kind !== 'image' ? d.raglan : null
   noFabric = !!opt.skipFabric; noStitch = !!opt.skipStitch
   fabOwners = []
+  if (d.flag) return { passes: await flagPasses(d, d.flag, assets), s2s: false }
   const s2s = d.sleeveToShoulder !== false
   const out: Pass[] = []
   let sleeveOver: Pass[] = []
@@ -2164,19 +2313,19 @@ export async function logoBoxes(d: KitDesign, assets: Record<string, Asset>): Pr
 /** Live render for the editor: returns the shared GL canvas (2048²), which the 3D viewer uses as its texture. */
 export async function composeLive(design: KitDesign, assets: Record<string, Asset>, opt: ComposeOptions = {}): Promise<HTMLCanvasElement> {
   const { passes, s2s } = await buildPasses(design, assets, opt)
-  return renderToCanvas(passes, { s2s, size: opt.size })
+  return renderToCanvas(passes, { s2s, size: opt.size, flag: !!design.flag })
 }
 
 /** Live render for the 3D view: straight into the 3D view's own WebGL context (null when it is not open). */
 export async function composeLiveShared(design: KitDesign, assets: Record<string, Asset>, opt: ComposeOptions = {}): Promise<WebGLTexture | null> {
   const { passes, s2s } = await buildPasses(design, assets, opt)
-  return renderToShared(passes, { s2s })
+  return renderToShared(passes, { s2s, flag: !!design.flag })
 }
 
 /** Full-resolution RGBA (export). */
 export async function composeRgba(design: KitDesign, assets: Record<string, Asset>, opt: ComposeOptions = {}): Promise<{ width: number; height: number; data: Uint8Array }> {
   const { passes, s2s } = await buildPasses(design, assets, opt)
-  return renderToRgba(passes, { s2s, size: opt.size ?? S })
+  return renderToRgba(passes, { s2s, size: opt.size ?? S, flag: !!design.flag })
 }
 
 /** Roughness the 3D preview uses for a shininess 0 (matte fabric) … 100 (glossy). */

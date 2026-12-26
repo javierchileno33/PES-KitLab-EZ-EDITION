@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[derive(Serialize)]
+pub struct BallModel { pub meshes: Vec<crate::game::fmdl::MeshData>, pub texture: String }
+
 pub const EXHIBITION: u32 = 65535;
 /// emblemLc variants the game reads (all PNG in a livecpk root): name suffix, size.
 const LOGO_VARIANTS: [(&str, u32); 6] = [("_l", 256), ("_ll", 512), ("_b_l", 256), ("_b_ll", 512), ("_w_l", 256), ("_w_ll", 512)];
@@ -155,6 +158,7 @@ impl Store {
         let re = regex::Regex::new(r"^([A-Z]+)_D(\d)_(LEAGUE|CUP)$").unwrap();
         let sc = regex::Regex::new(r"^([A-Z]+)_SUPER_CUP$").unwrap();
         let cup1 = regex::Regex::new(r"^([A-Z]+)_CUP$").unwrap();
+        let side = regex::Regex::new(r"^FL_(\d+)_(TCUP|RPO|UPO)$").unwrap();
         let mut taken: BTreeSet<String> = BTreeSet::new();
         let mut out: Vec<CompRow> = vec![];
         for m in crate::game::teams::competition_members(&gi) {
@@ -180,12 +184,23 @@ impl Store {
                 else if let Some(c) = cup1.captures(f) { by_country(&c[1], 1, None) }
                 else { None }
             };
+            // FL_<league>_TCUP / RPO / UPO: the league cup and the relegation / promotion play-offs of a world league
+            let of_league = side.captures(&m.file).and_then(|c| {
+                let n: u32 = c[1].parse().ok()?;
+                let l = entries.iter().find(|e| e.kind == 0 && e.extra_ids.first() == Some(&n))?;
+                Some(match &c[2] {
+                    "TCUP" => (format!("Taça da Liga · {}", l.name), l.group.clone(), 20 + l.tier as u32, entries.iter().find(|e| e.kind == 2 && e.above == Some(n)).map(|e| e.extra_ids.clone()).unwrap_or_default()),
+                    "RPO" => (format!("{} · Play-off de descida", l.name), l.group.clone(), 30 + l.tier as u32, vec![]),
+                    _ => (format!("{} · Play-off de subida", l.name), l.group.clone(), 30 + l.tier as u32, vec![]),
+                })
+            });
             let (name, group, order, mut ids) = match entry {
                 Some(e) => {
                     let mut ids = cm::find(&e.code).map(|c| crate::game::kitserver::comp_ids(&known, c.code)).unwrap_or_default();
                     for x in &e.extra_ids { if !ids.contains(x) { ids.push(*x); } }
                     (e.name.clone(), e.group.clone(), e.order(), ids)
                 }
+                None if of_league.is_some() => of_league.clone().unwrap(),
                 None if m.world_n.is_some() => {
                     let g = m.world_country.and_then(|c| countries.get(&c)).map(|c| match c.as_str() { "Holanda" => "Países Baixos".to_string(), "Estados Unidos" => "EUA".to_string(), c => c.to_string() }).unwrap_or_else(|| "Outras competições".into());
                     (m.world_name.clone().unwrap_or_else(|| pretty(&m.file)), g, m.world_tier, vec![m.world_n.unwrap()])
@@ -285,6 +300,28 @@ impl Store {
     }
 
     // ------------------------------------------------------------ previews (data URLs)
+    /// The model and colour texture of a ball folder of content\omb, for the 3D viewer.
+    pub fn ball_model(&self, key: &str) -> Result<BallModel> {
+        let content = self.sider_dir().ok_or_else(|| anyhow!("Sider não encontrado"))?.join("content");
+        let ball = sm::list_balls(&content).into_iter().find(|b| b.folder.eq_ignore_ascii_case(key)).ok_or_else(|| anyhow!("bola não encontrada"))?;
+        let dir = content.join("omb").join(&ball.folder).join("Asset").join("model").join("ball").join(format!("ball{}", ball.id));
+        let fpk = fs::read(dir.join("#Win").join("ball.fpk"))?;
+        let mut meshes = vec![];
+        for (name, data) in crate::adboard::fpk_entries(&fpk) {
+            if name.ends_with(".fmdl") { meshes = crate::game::fmdl::parse_fmdl(data)?; break; }
+        }
+        if meshes.is_empty() { anyhow::bail!("esta bola não tem modelo"); }
+        let tex = fs::read_dir(dir.join("#windx11"))?.flatten().map(|e| e.path())
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().contains("_bsm") && n.ends_with(".ftex")))
+            .ok_or_else(|| anyhow!("esta bola não tem textura"))?;
+        let mut im = decode_ftex(&fs::read(tex)?, 0)?;
+        // the alpha is the shine, not a cut-out
+        for px in im.data.chunks_exact_mut(4) { px[3] = 255; }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_raw(im.width, im.height, im.data).ok_or_else(|| anyhow!("textura inválida"))?.write_to(&mut png, image::ImageFormat::Png)?;
+        Ok(BallModel { meshes, texture: format!("data:image/png;base64,{}", b64(png.get_ref())) })
+    }
+
     pub fn comp_preview(&self, kind: &str, key: &str) -> Result<Option<String>> {
         let content = self.content_dir()?;
         Ok(match kind {

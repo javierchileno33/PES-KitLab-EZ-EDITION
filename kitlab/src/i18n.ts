@@ -4,6 +4,7 @@
  * decorations such as "…", "▸", "✓", ":"). Messages built with values use RULES; native confirm/alert/prompt are
  * wrapped too. 'pt' = nothing changes (the original text is put back).
  */
+import { ERRORS } from './i18n-errors'
 import { DICT } from './i18n-dict'
 import { FR } from './i18n-fr'
 import { DE } from './i18n-de'
@@ -21,7 +22,6 @@ const XI = { fr: 0, de: 1, it: 2 } as const
 
 /** Messages with values: [regex, en, es]; $1.. are the captured groups (translated too when they are known). */
 const RULES: [RegExp, string, string][] = [
-  [/^Guardado, mas não foi para o jogo: (.+)$/, 'Saved, but not sent to the game: $1', 'Guardado, pero no se envió al juego: $1'],
   [/^Apagar o preset de guias "(.+)"\?$/, 'Delete the guide preset "$1"?', '¿Borrar el preset de guías "$1"?'],
   [/^Importar (\d+) equipa\(s\) e as competições para o jogo\? Os originais podem ser repostos em "Versões"\.$/, 'Import $1 team(s) and the competitions into the game? Originals can be restored in "Versions".', '¿Importar $1 equipo(s) y las competiciones al juego? Los originales se pueden restaurar en "Versiones".'],
   [/^Importar as competições para o jogo\? Os originais podem ser repostos em "Versões"\.$/, 'Import the competitions into the game? Originals can be restored in "Versions".', '¿Importar las competiciones al juego? Los originales se pueden restaurar en "Versiones".'],
@@ -145,9 +145,35 @@ const RULES: [RegExp, string, string][] = [
   [/^Template guardado: (.+)$/, 'Template saved: $1', 'Plantilla guardada: $1'],
   [/^Kit copiado de (.+)$/, 'Kit copied from $1', 'Equipación copiada de $1'],
   [/^(\d+) textura\(s\)$/, '$1 texture(s)', '$1 textura(s)'],
+  [/^Importar (\d+) equipa\(s\) para o jogo\? Os originais podem ser repostos em "Versões"\.$/, 'Import $1 team(s) into the game? Originals can be restored in "Versions".', '¿Importar $1 equipo(s) al juego? Los originales se pueden restaurar en "Versiones".'],
+  [/^(UEFA|AFC|CONMEBOL|CONCACAF|CAF|FIFA) (Liga dos Campeões da Ásia|Liga dos Campeões|Liga Europa|Conference League|Supertaça Europeia|Campeonato da Europa|Qualificação Mundial|Taça da Ásia|Copa Libertadores|Copa América|Taça das Nações Africanas|Mundial de Clubes|Campeonato do Mundo)$/, '$1 $2', '$1 $2'],
+  [/^Liga \((.+)\)$/, 'League ($1)', 'Liga ($1)'],
+  [/^Liga \((.+)\) - (\d+)ª divisão$/, 'League ($1) - Division $2', 'Liga ($1) - División $2'],
+  [/^Taça \((.+)\)$/, 'Cup ($1)', 'Copa ($1)'],
+  [/^Supertaça \((.+)\)$/, 'Super Cup ($1)', 'Supercopa ($1)'],
+  [/^o modelo (.+) não tem placards reconhecidos$/, 'the model $1 has no recognised boards', 'el modelo $1 no tiene paneles reconocidos'],
+  [/^falta o pack de adboards com o modelo (.+)$/, 'the adboard pack with the model $1 is missing', 'falta el pack de adboards con el modelo $1'],
+  [/^(.+): não foi possível preparar os modelos base \((.+)\)$/, '$1: could not prepare the base models ($2)', '$1: no se pudieron preparar los modelos base ($2)'],
+  [/^(.+): sem ficheiros XML$/, '$1: no XML files', '$1: sin archivos XML'],
+  [/^(.+) não tem vídeo$/, '$1 has no video', '$1 no tiene vídeo'],
+  [/^(.+): vídeo não encontrado$/, '$1: video not found', '$1: vídeo no encontrado'],
+]
+
+// error messages (i18n-errors.ts): plain ones go into the dictionaries, the ones with values become rules
+const esc = (x: string): string => x.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')
+const nth = (x: string): string => { let n = 0; return x.split('{}').reduce((a, part) => a + '$' + ++n + part) }
+for (const [pt, en, es, fr, de, it] of ERRORS) {
+  if (!pt.includes('{}')) { DICT[pt] ??= [en, es]; FR[pt] ??= fr; DE[pt] ??= de; IT[pt] ??= it; continue }
+  RULES.push([new RegExp('^' + pt.split('{}').map(esc).join('(.+?)') + '$'), nth(en), nth(es)])
+  RULES_X.push([nth(fr), nth(de), nth(it)])
+}
+
+// EZ Edition extra EN/ES rules (appended after ERRORS so upstream RULES and RULES_X stay 1:1 aligned)
+RULES.push(
+  [/^Guardado, mas não foi para o jogo: (.+)$/, 'Saved, but not sent to the game: $1', 'Guardado, pero no se envió al juego: $1'],
+  [/^(.+): sem fonte de números; usada a do clube (\d+)$/, '$1: no number font; used club $2\'s', '$1: sin fuente de números; usada la del club $2'],
   [/^(.+?) equipa\(s\) exportada\(s\) em formato kitserver para (.+?) \((.+?) sem trabalho guardado\)$/, '$1 team(s) exported in kit-server format to $2 ($3 without saved work)', '$1 equipo(s) exportados en formato kitserver a $2 ($3 sin trabajo guardado)'],
   [/^(.+?) equipa\(s\) exportada\(s\) em formato kitserver para (.+?)$/, '$1 team(s) exported in kit-server format to $2', '$1 equipo(s) exportados en formato kitserver a $2'],
-  [/^(.+?) equipa\(s\) exportada\(s\) para o jogo$/, '$1 team(s) exported to the game', '$1 equipo(s) exportados al juego'],
   [/^A exportar (.+?): (.+?)$/, 'Exporting $1: $2', 'Exportando $1: $2'],
   [/^Juntar com (.+?)$/, 'Merge with $1', 'Unir con $1'],
   [/^(.+?) destas equipas já têm alterações guardadas, que vão ser substituídas\. Continuar\?$/, '$1 of these teams already have saved changes, which will be replaced. Continue?', '$1 de estos equipos ya tienen cambios guardados, que se sustituirán. ¿Continuar?'],
@@ -158,8 +184,6 @@ const RULES: [RegExp, string, string][] = [
   [/^Copiar os emblemas, marcas e patrocínios deste kit para (.+?)\?$/, 'Copy this kit\'s crests, brands and sponsors to $1?', '¿Copiar los escudos, marcas y patrocinadores de esta equipación a $1?'],
   [/^Copiar os números, nomes, fontes e posições deste kit para (.+?)\?$/, 'Copy this kit\'s numbers, names, fonts and positions to $1?', '¿Copiar los números, nombres, fuentes y posiciones de esta equipación a $1?'],
   [/^Gola de inverno (.+?)$/, 'Winter collar $1', 'Cuello de invierno $1'],
-  [/^Cor (.+?) aplicada ao último campo de cor$/, 'Colour $1 applied to the last colour field', 'Color $1 aplicado al último campo de color'],
-  [/^Cor (.+?) copiada — clica num campo de cor para a usar$/, 'Colour $1 copied — click a colour field to use it', 'Color $1 copiado — haz clic en un campo de color para usarlo'],
   [/^Adicionado a (.+?) kit\(s\)$/, 'Added to $1 kit(s)', 'Añadido a $1 equipación(es)'],
   [/^Apagar "(.+?)"\?$/, 'Delete "$1"?', '¿Borrar "$1"?'],
   [/^(.+?) equipa\(s\) com alterações e as competições$/, '$1 team(s) with changes and the competitions', '$1 equipo(s) con cambios y las competiciones'],
@@ -167,49 +191,19 @@ const RULES: [RegExp, string, string][] = [
   [/^Importar (.+?) para o jogo\? Os originais podem ser repostos em "Versões"\.$/, 'Import $1 into the game? Originals can be restored in "Versions".', '¿Importar $1 al juego? Los originales se pueden restaurar en "Versiones".'],
   [/^\((.+?) selecionados\)$/, '($1 selected)', '($1 seleccionados)'],
   [/^\(sem equipa (.+?)\)$/, '(no team $1)', '(sin equipo $1)'],
-  [/^Usar (.+?)$/, 'Use $1', 'Usar $1'],
   [/^Golas — (.+?) categorias$/, 'Collars — $1 categories', 'Cuellos — $1 categorías'],
   [/^Pesquisar entre (.+?) fontes…$/, 'Search $1 fonts…', 'Buscar entre $1 fuentes…'],
-  [/^Liga \((.+?)\) - (.+?)ª divisão$/, 'League ($1) - division $2', 'Liga ($1) - $2ª división'],
-  [/^Taça \((.+?)\)$/, 'Cup ($1)', 'Copa ($1)'],
-  [/^Supertaça \((.+?)\)$/, 'Super Cup ($1)', 'Supercopa ($1)'],
   [/^Taça da Liga \((.+?)\)$/, 'League Cup ($1)', 'Copa de la Liga ($1)'],
-  [/^Estádio em falta: (.+?)$/, 'Missing stadium: $1', 'Falta el estadio: $1'],
-  [/^Bola em falta: (.+?)$/, 'Missing ball: $1', 'Falta el balón: $1'],
-  [/^Scoreboard em falta: (.+?)$/, 'Missing scoreboard: $1', 'Falta el marcador: $1'],
-  [/^kit\.json inválido: (.+?)$/, 'invalid kit.json: $1', 'kit.json no válido: $1'],
-  [/^Identificador de imagem inválido: (.+?)$/, 'Invalid image identifier: $1', 'Identificador de imagen no válido: $1'],
-  [/^Tipo de imagem não suportado: (.+?)$/, 'Unsupported image type: $1', 'Tipo de imagen no soportado: $1'],
-  [/^Erro ao descarregar: (.+?)$/, 'Download error: $1', 'Error al descargar: $1'],
-  [/^Não foi possível verificar atualizações: (.+?)$/, 'Could not check for updates: $1', 'No se pudo buscar actualizaciones: $1'],
-  [/^Não foi possível escrever na pasta do programa: (.+?)$/, 'Could not write to the program folder: $1', 'No se pudo escribir en la carpeta del programa: $1'],
-  [/^Não foi possível iniciar a substituição: (.+?)$/, 'Could not start the replacement: $1', 'No se pudo iniciar la sustitución: $1'],
   [/^Atenção: esta equipa vem do pack (.+?) feito com "Kits you can edit in the game"; o Sider desliga os kits do kit-server dessas equipas \(sem kit licenciado\)\. Volta a gerar o pack no FL26 Mod Studio sem essa opção para os kits aparecerem\.$/, 'Warning: this team comes from the pack $1 made with "Kits you can edit in the game"; Sider turns off kit-server kits for those teams (no licensed kit). Build the pack again in FL26 Mod Studio without that option so the kits show up.', 'Atención: este equipo viene del pack $1 hecho con "Kits you can edit in the game"; Sider desactiva las equipaciones del kit-server de esos equipos (sin equipación licenciada). Vuelve a generar el pack en FL26 Mod Studio sin esa opción para que aparezcan.'],
   [/^Atenção: o jogo só tem (.+?) kits de jogador para esta equipa; o Sider kit-server ignora o\(s\) kit\(s\) (.+?) \(limite do jogo, não da app\)\. Usa-os no lugar de um dos (.+?) primeiros\.$/, 'Warning: the game only has $1 player kits for this team; the Sider kit-server ignores kit(s) $2 (a game limit, not the app\'s). Use them in place of one of the first $3.', 'Atención: el juego solo tiene $1 equipaciones de jugador para este equipo; el kit-server de Sider ignora la(s) equipación(es) $2 (límite del juego, no de la app). Úsalas en lugar de una de las primeras $3.'],
-  [/^textura em falta \((.+?)\)$/, 'texture missing ($1)', 'falta la textura ($1)'],
   [/^Versão (.+?)$/, 'Version $1', 'Versión $1'],
   [/^Versão de (.+?) guardada$/, 'Version of $1 saved', 'Versión de $1 guardada'],
   [/^Kits de (.+?) ativos no jogo$/, '$1 kits active in the game', 'Equipaciones de $1 activas en el juego'],
   [/^Kits de árbitro (.+?) ativos no jogo$/, 'Referee kits $1 active in the game', 'Equipaciones de árbitro $1 activas en el juego'],
-  [/^(.+?): o destino já recebe outra equipa$/, '$1: the target already receives another team', '$1: el destino ya recibe otro equipo'],
-  [/^(.+?): o destino já tem kits da app$/, '$1: the target already has app kits', '$1: el destino ya tiene equipaciones de la app'],
-  [/^(.+?): pasta não encontrada$/, '$1: folder not found', '$1: carpeta no encontrada'],
-  [/^(.+?) → (.+?): a equipa já tem kits da app ativos$/, '$1 → $2: the team already has active app kits', '$1 → $2: el equipo ya tiene equipaciones de la app activas'],
-  [/^WESYS inválido: (.+?)$/, 'invalid WESYS: $1', 'WESYS no válido: $1'],
-  [/^textura (.+?) não existe$/, 'texture $1 does not exist', 'la textura $1 no existe'],
-  [/^textura (.+?): sem TXDT$/, 'texture $1: no TXDT', 'textura $1: sin TXDT'],
-  [/^textura (.+?): pixels em falta$/, 'texture $1: pixels missing', 'textura $1: faltan píxeles'],
-  [/^textura (.+?): formato (.+?) não suportado$/, 'texture $1: unsupported format $2', 'textura $1: formato $2 no soportado'],
-  [/^a imagem tem de ter (.+?)x(.+?)$/, 'the image must be $1x$2', 'la imagen debe ser de $1x$2'],
-  [/^UV (.+?) não existe$/, 'UV $1 does not exist', 'el UV $1 no existe'],
-  [/^shape (.+?) não existe$/, 'shape $1 does not exist', 'la forma $1 no existe'],
-  [/^a shape tem (.+?) vértices$/, 'the shape has $1 vertices', 'la forma tiene $1 vértices'],
   [/^(.+?) · divisão (.+?)$/, '$1 · division $2', '$1 · división $2'],
   [/^(.+?) — (.+?)ª divisão$/, '$1 — division $2', '$1 — $2ª división'],
-  [/^Equipamento (\d+)$/, 'Kit $1', 'Equipación $1'],
-  [/^GR (\d+)$/, 'GK $1', 'POR $1'],
-  [/^Importar (\d+) equipa\(s\) para o jogo\? Os originais podem ser repostos em "Versões"\.$/, 'Import $1 team(s) into the game? Originals can be restored in "Versions".', '¿Importar $1 equipo(s) al juego? Los originales se pueden restaurar en "Versiones".']
-]
+  [/^Equipamento (\d+)$/, 'Kit $1', 'Equipación $1']
+)
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim()
 const PRE = /^([+●🎲▶·—⟳✎📁⬆\-]+\s*)/u
@@ -245,7 +239,7 @@ function tr(s: string, depth = 0): string | undefined {
   for (let ri = 0; ri < RULES.length; ri++) {
     const [re, en, es] = RULES[ri]
     const m = s.match(re)
-    if (m) return (lang === 'en' ? en : lang === 'es' ? es : (RULES_X[ri]?.[XI[lang as 'fr' | 'de' | 'it']] ?? en)).replace(/\$(\d)/g, (_, i) => { const g = m[Number(i)] ?? ''; return look(g) ?? g })
+    if (m) return (lang === 'en' ? en : lang === 'es' ? es : (RULES_X[ri]?.[XI[lang as 'fr' | 'de' | 'it']] ?? en)).replace(/\$(\d)/g, (_, i) => { const g = m[Number(i)] ?? ''; return look(g) ?? (depth < 2 ? tr(g, depth + 1) : undefined) ?? g })
   }
   if (depth < 2) {
     for (const sep of [' · ', ' — ', ': ', ' → ', ' / ']) {
@@ -332,10 +326,20 @@ function wrapDialogs(): void {
   window.prompt = (m?: string, d?: string) => p(m === undefined ? m : t(String(m)), d)
 }
 
+const LANGS: Lang[] = ['pt', 'en', 'es', 'fr', 'de', 'it']
+/** language of the OS (first match in the browser's list); English when the app does not have it */
+export function systemLang(): Lang {
+  for (const n of navigator.languages?.length ? navigator.languages : [navigator.language]) {
+    const c = n.slice(0, 2).toLowerCase() as Lang
+    if (LANGS.includes(c)) return c
+  }
+  return 'en'
+}
+
 export function getLang(): Lang { return lang }
 
 export function setLang(l: Lang | undefined): void {
-  const next: Lang = l === 'en' || l === 'es' || l === 'fr' || l === 'de' || l === 'it' ? l : 'pt'
+  const next: Lang = LANGS.includes(l as Lang) ? (l as Lang) : systemLang()
   if (next === lang && (obs || next === 'pt')) return
   restore(document.body)
   lang = next

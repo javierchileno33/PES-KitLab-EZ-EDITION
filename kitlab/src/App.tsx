@@ -3,7 +3,7 @@ import { Icon } from './ui/icons'
 import { DialogHost } from './ui/dialogs'
 import { installSliders } from './ui/sliders'
 import { useEffect, useState, Fragment } from 'react'
-import { useApp, type View } from './state'
+import { useApp, type View, FLAG_TEAM } from './state'
 import { Teams } from './ui/Teams'
 import { Editor } from './ui/Editor'
 import { Bulk } from './ui/Bulk'
@@ -15,10 +15,14 @@ import { Footer, KofiButton } from './ui/Footer'
 import { UpdateModal, checkForUpdates } from './ui/UpdateModal'
 import { WorldMismatchModal, checkWorldMismatch } from './ui/WorldMismatch'
 import { setLang } from './i18n'
+import { installErrorLog } from './errlog'
+import { ErrorReportModal, checkPendingReport, openErrorReport } from './ui/ErrorReport'
 import { Competitions } from './ui/Competitions'
-import { Scoreboards } from './ui/Scoreboards'
 import { SbTab } from './ui/sb/SbTab'
+import { SbEditor } from './ui/sb/SbEditor'
 import { AbTab } from './ui/ab/AbTab'
+import { CfTab } from './ui/cf/CfTab'
+import { AbEditor } from './ui/ab/AbEditor'
 import { CommandPalette, ShortcutSheet } from './ui/CommandPalette'
 import { installShortcuts, registerHandlers, setUserKeys } from './ui/shortcuts'
 import { KitlabDialogs } from './ui/KitlabImportModal'
@@ -28,7 +32,7 @@ const BETA = import.meta.env.VITE_BETA === '1' ? ' beta' : ''
 // public releases leave the unfinished Scoreboards tabs out: build with VITE_NO_SB=1
 // a thin line before these splits the tabs in three: kits, competitions and adboards, the rest
 const NAV_SEP: View[] = ['competitions', 'library']
-const NAV = ([['teams', 'Kits'], ['editor', 'Editor'], ['bulk', 'Gerador em massa'], ['analyzer', 'Analisador'], ['competitions', 'Competições'], ['sb', 'Scoreboards'], ['scoreboards', 'Scoreboards (old)'], ['ab', 'Adboard'], ['library', 'Biblioteca'], ['settings', 'Definições']] as [View, string][]).filter(([v]) => import.meta.env.VITE_NO_SB !== '1' || (v !== 'sb' && v !== 'scoreboards'))
+const NAV = ([['teams', 'Kits'], ['editor', 'Editor'], ['bulk', 'Gerador em massa'], ['analyzer', 'Analisador'], ['competitions', 'Competições & Clubes'], ['sb', 'Scoreboards'], ['sbEdit', 'Editor'], ['ab', 'Adboards'], ['abEdit', 'Editor'], ['cf', 'Bandeiras de Canto'], ['cfEdit', 'Editor'], ['library', 'Biblioteca'], ['settings', 'Definições']] as [View, string][]).filter(([v]) => import.meta.env.VITE_NO_SB !== '1' || (v !== 'sb' && v !== 'sbEdit'))
 
 function Wordmark(): JSX.Element {
   return <span className="wordmark">PES Kit<span>Lab</span></span>
@@ -81,6 +85,11 @@ function Splash({ version, booting }: { version: string; booting: boolean }): JS
 
 export function App(): JSX.Element {
   const { status, view, setView, toast, progress, init, project, undo, redo, notify } = useApp()
+  const { abOpen, sbOpen, parked } = useApp()
+  // the kit and the corner flag share the editor: the one not in front is parked
+  const open = [project, parked?.project]
+  // editor tabs only exist while their editor is open (its X closes it)
+  const openTabs: Partial<Record<View, boolean>> = { editor: open.some((p) => p && p.teamId !== FLAG_TEAM), cfEdit: open.some((p) => p?.teamId === FLAG_TEAM), sbEdit: !!sbOpen, abEdit: !!abOpen }
   const lang = useApp((s) => s.settings?.lang)
   useEffect(() => { setLang(lang) }, [lang])
   useEffect(() => {
@@ -112,7 +121,7 @@ export function App(): JSX.Element {
   useEffect(() => { if (gameReady) void checkWorldMismatch() }, [gameReady])
   // keyboard shortcuts (ui/shortcuts.ts): the user's own keys come from the settings
   const userKeysSaved = useApp((s) => s.settings?.shortcuts)
-  useEffect(() => { installShortcuts(); installSliders() }, [])
+  useEffect(() => { installShortcuts(); installSliders(); installErrorLog(); void checkPendingReport() }, [])
   useEffect(() => { setUserKeys(userKeysSaved) }, [userKeysSaved])
   // Esc closes the top-most modal (same path as a click on its backdrop)
   useEffect(() => {
@@ -155,10 +164,10 @@ export function App(): JSX.Element {
         <div className="brand"><img className="brand-logo" src="/logo.png" alt="" /> <Wordmark /> <span className="version">v{version}{BETA}</span></div>
         {status && (
           <nav>
-            {NAV.map(([v, l]) => (
+            {NAV.filter(([v]) => openTabs[v] ?? !['editor', 'sbEdit', 'abEdit', 'cfEdit'].includes(v)).map(([v, l]) => (
               <Fragment key={v}>
               {NAV_SEP.includes(v) && <span className="nav-sep" aria-hidden="true" />}
-              <button className={'nav' + (view === v ? ' active' : '')} onClick={() => setView(v)} disabled={v === 'editor' && !project}>{l}</button>
+              <button className={'nav' + (view === v ? ' active' : '')} onClick={() => setView(v)}>{l}</button>
               </Fragment>
             ))}
           </nav>
@@ -171,7 +180,10 @@ export function App(): JSX.Element {
         <div className="game-chip" title={status.root}>{status.teamCount} equipas · {status.kitsRoot ? 'Sider kit-server ✓' : 'sem kit-server'}</div>
       </header>}
       <main className="content">
-        {!status ? <Splash version={version} booting={booting} /> : view === 'teams' ? <Teams /> : view === 'editor' && project ? <Editor /> : view === 'bulk' ? <Bulk /> : view === 'analyzer' ? <Analyzer /> : view === 'competitions' ? <Competitions /> : view === 'sb' ? <SbTab /> : view === 'ab' ? <AbTab /> : view === 'scoreboards' ? <Scoreboards /> : view === 'library' ? <Library /> : view === 'settings' ? <Settings /> : <Teams />}
+        {!status ? <Splash version={version} booting={booting} /> : view === 'teams' ? <Teams /> : view === 'editor' && project ? <Editor /> : view === 'bulk' ? <Bulk /> : view === 'analyzer' ? <Analyzer /> : view === 'competitions' ? <Competitions /> : view === 'sb' ? <SbTab /> : view === 'ab' ? <AbTab /> : view === 'cf' ? <CfTab /> : view === 'cfEdit' && project?.teamId === FLAG_TEAM ? <Editor key="flag" /> : view === 'library' ? <Library /> : view === 'settings' ? <Settings /> : view === 'abEdit' || view === 'sbEdit' ? null : <Teams />}
+        {/* these editors keep their state in the component: hidden, not unmounted, while another tab is shown */}
+        {status && abOpen && <div style={{ display: view === 'abEdit' ? 'contents' : 'none' }}><AbEditor key={abOpen.n} {...abOpen} active={view === 'abEdit'} onClose={() => useApp.setState({ abOpen: null, view: 'ab' })} /></div>}
+        {status && sbOpen && <div style={{ display: view === 'sbEdit' ? 'contents' : 'none' }}><SbEditor key={sbOpen.n} folder={sbOpen.folder} active={view === 'sbEdit'} onClose={() => useApp.setState({ sbOpen: null, view: 'sb' })} onFolder={(folder) => useApp.setState({ sbOpen: { ...sbOpen, folder } })} /></div>}
       </main>
       <KitlabDialogs />
       <UpdateModal />
@@ -179,7 +191,9 @@ export function App(): JSX.Element {
       <DialogHost />
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
       {sheet && <ShortcutSheet onClose={() => setSheet(false)} />}
-      {toast && <div className={'toast ' + toast.kind} onClick={() => useApp.setState({ toast: null })}>{toast.text}</div>}
+      {toast && <div className={'toast ' + toast.kind} onClick={() => useApp.setState({ toast: null })}>{toast.text}
+        {toast.kind === 'err' && <div><button className="btn small" style={{ marginTop: 8 }} onClick={(e) => { e.stopPropagation(); useApp.setState({ toast: null }); void openErrorReport(toast.text) }}>Relatório de erro</button></div>}</div>}
+      <ErrorReportModal />
     </div>
   )
 }
